@@ -1,0 +1,6 @@
+id=ani_devicetree_forge
+name=ANI-DeviceTree-Forge Dumper
+version=v1.0.0
+versionCode=100
+author=Miustone
+description=Dual-mode on-device Recovery & Custom ROM Bringup dumper powered by AROMA-Next-Installer (BOOTMODE=0 Touch GUI & BOOTMODE=1 VolKey). Read-only; auto-cleans on reboot.

@@ -1,0 +1,124 @@
+name: Build, Test & Release ANI-DT-Forge Dumper ZIP
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*', 'V*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      aroma_version:
+        description: 'AROMA-Next-Installer (ANI) release tag (or latest)'
+        required: false
+        default: 'latest'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Validate & Package ANI-DT-Forge.zip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate POSIX shell syntax (BusyBox ash / sh)
+        run: |
+          for f in \
+            ani-dumper/customize.sh \
+            ani-dumper/META-INF/com/google/android/magisk-installer \
+            ani-dumper/scripts/*.sh; do
+            echo "[check] sh -n $f"
+            sh -n "$f"
+          done
+
+      - name: Run Python generator unit & integration tests
+        run: |
+          python3 -m unittest discover -s tests -v
+
+      - name: Package ANI-DT-Forge with AROMA-Next-Installer Action
+        id: ani
+        uses: Miustone/aroma-next-action@v1
+        with:
+          source_dir: ani-dumper
+          template: magisk
+          aroma_version: ${{ github.event.inputs.aroma_version || 'latest' }}
+          architectures: arm64,arm32
+          output_zip: dist/ANI-DT-Forge.zip
+          normalize_lf: 'true'
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify packaged ZIP integrity & generate SHA-256 checksums
+        run: |
+          echo "Packaged with ANI release: ${{ steps.ani.outputs.aroma_release }} (${{ steps.ani.outputs.zip_size }} bytes)"
+          python3 - << 'PY'
+          import zipfile
+          zp = "${{ steps.ani.outputs.zip_path }}"
+          required = [
+              "module.prop",
+              "customize.sh",
+              "META-INF/com/google/android/update-binary",
+              "META-INF/com/google/android/magisk-installer",
+              "META-INF/com/google/android/updater-script",
+              "META-INF/com/google/android/aroma-config",
+              "META-INF/com/google/android/aroma-mod-lib.sh",
+              "META-INF/com/google/android/bin/aroma_installer-arm64",
+              "META-INF/com/google/android/bin/aroma_installer-arm32",
+              "scripts/common.sh",
+              "scripts/probe_device.sh",
+              "scripts/dump_recovery.sh",
+              "scripts/dump_rom_meta.sh",
+          ]
+          with zipfile.ZipFile(zp, "r") as zf:
+              names = set(zf.namelist())
+              missing = [r for r in required if r not in names]
+              if missing:
+                  raise SystemExit(f"Missing required entries in ANI-DT-Forge.zip: {missing}")
+              for lf_check in (
+                  "customize.sh",
+                  "META-INF/com/google/android/aroma-config",
+                  "META-INF/com/google/android/magisk-installer",
+                  "scripts/common.sh",
+              ):
+                  if b"\r\n" in zf.read(lf_check):
+                      raise SystemExit(f"CRLF detected in {lf_check}!")
+              print(f"[OK] Verified {zp} ({len(names)} entries, LF clean, all scripts & ANI binaries present)")
+          PY
+          (cd dist && sha256sum ANI-DT-Forge.zip > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ani-dt-forge-flashable-zip
+          path: |
+            dist/ANI-DT-Forge.zip
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release (Tag or Rolling Latest)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ANI-DeviceTree-Forge {0}', github.ref_name) || 'ANI-DeviceTree-Forge (Latest Build)' }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') || contains(github.ref_name, '-PRE') || contains(github.ref_name, '-TEST') }}
+          generate_release_notes: true
+          make_latest: ${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-PRE') && !contains(github.ref_name, '-TEST') && 'true' || 'false' }}
+          files: |
+            dist/ANI-DT-Forge.zip
+            dist/SHA256SUMS.txt
+          body: |
+            ## ANI-DT-Forge On-Device Dumper (`ANI ${{ steps.ani.outputs.aroma_release }}`)
+
+            Flash `ANI-DT-Forge.zip` directly in **Magisk, KernelSU, or APatch** (`BOOTMODE=1` native Volume Key Selector) or in any **Custom Recovery** (`BOOTMODE=0` 60–120Hz Touch GUI).
+
+            - **Read-Only:** Zero system/boot partitions are modified.
+            - **Mode 1:** Generates `/sdcard/ANI-DT-Forge/recovery_dump_<codename>.zip` (~40–120 MB) with boot/recovery/vendor_boot images, live `fstab`, and GKI touch/display `.ko` modules.
+            - **Mode 2:** Generates `/sdcard/ANI-DT-Forge/rom_dump_<codename>.zip` (~15–50 MB) with props, VINTF, `lshal`, `init.rc`, SELinux, and `proprietary-files.txt` vendor scan.

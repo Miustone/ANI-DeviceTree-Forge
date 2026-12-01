@@ -1,0 +1,66 @@
+[CENTER][SIZE=6][B][COLOR=#0099CC]ANI-DeviceTree-Forge[/COLOR][/B][/SIZE]
+[SIZE=4][B]On-Device Recovery & Custom ROM Bringup Tree Generator[/B][/SIZE]
+[SIZE=3][I]Powered by [URL=https://xdaforums.com/t/aroma-next-installer.4809387/]AROMA-Next-Installer (ANI)[/URL] • Magisk / KernelSU / APatch & Custom Recovery • GitHub Actions Cloud Builder[/I][/SIZE]
+
+[COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
+
+[B][COLOR=#0099CC]ANI-DeviceTree-Forge[/COLOR][/B] solves the classic Android chicken-and-egg problem for devices that have root access (Magisk / KernelSU / APatch) — or a rough Recovery — but [B]no working Custom Recovery or Custom ROM Device Tree yet[/B]!
+
+Flash [B]one single read-only ZIP[/B] ([ICODE]ANI-DT-Forge.zip[/ICODE]) directly on your phone, collect a compact dump via [B][URL=https://xdaforums.com/t/aroma-next-installer.4809387/]AROMA-Next-Installer (ANI)[/URL][/B], fork the repo on GitHub, and let [B]GitHub Actions[/B] generate your complete [ICODE]device/<vendor>/<codename>[/ICODE] tree — and in Recovery Mode, [B][COLOR=#00AA55]automatically compile TWRP, OrangeFox, or PBRP[/COLOR][/B] straight into a GitHub Release!
+
+[CENTER][COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
+
+[SIZE=5][B][COLOR=#0099CC]Core Features & Dual Modes[/COLOR][/B][/SIZE]
+
+[LIST]
+[*][B][COLOR=#00AA55]100% Read-Only On-Device Dumper (Single Config Dual-Mode UI):[/COLOR][/B]
+  [LIST]
+  [*]Flash in [B]Magisk, KernelSU, or APatch[/B] ([ICODE]BOOTMODE=1[/ICODE]) → automatically runs [B]ANI's native C Volume Key Selector[/B]!
+  [*]Flash in [B]Custom Recovery[/B] ([ICODE]BOOTMODE=0[/ICODE]) → full 60–120Hz [B]AMOLED Modern Material 3 Touch GUI[/B] + built-in [B]AROMA-Next-Filemanager (ANF)[/B] — works even if [ICODE]/data[/ICODE] is encrypted!
+  [*]Zero partitions modified. Auto-detects codename, Android/SDK version, A/B vs. Virtual A/B slot, Dynamic Partitions ([ICODE]super[/ICODE]), GKI 2.0 status, and recovery layout ([ICODE]recovery[/ICODE] / [ICODE]vendor_boot[/ICODE] / [ICODE]boot[/ICODE]).
+  [/LIST]
+[*][B][COLOR=#0099CC]Mode 1 — Recovery Device Tree & Cloud Auto-Build (TWRP / OrangeFox / PBRP):[/COLOR][/B]
+  [LIST]
+  [*][B]On-Device (~40–120 MB):[/B] Dumps active-slot [ICODE]recovery[/ICODE]/[ICODE]vendor_boot[/ICODE]/[ICODE]boot[/ICODE]/[ICODE]dtbo[/ICODE]/[ICODE]init_boot[/ICODE], live [ICODE]getprop[/ICODE], real [ICODE]/vendor/etc/fstab.*[/ICODE], display/backlight sysfs, [ICODE]lpdump[/ICODE], and [B]GKI 2.0 (Android 13–16+) touch & display [ICODE].ko[/ICODE] kernel modules[/B] from [ICODE]/vendor_dlkm/lib/modules/[/ICODE] with transitive [ICODE]modules.dep[/ICODE] resolution.
+  [*][B]In GitHub Actions:[/B] Runs [ICODE]twrpdtgen[/ICODE] (with built-in Android 15/16 fallback) + custom live-[ICODE]fstab[/ICODE] & topological [ICODE].ko[/ICODE] patcher ([ICODE]modules.load.recovery[/ICODE] + [ICODE]init.recovery.forge_modules.rc[/ICODE]), commits [ICODE]device/<vendor>/<codename>[/ICODE] to your fork, and compiles [B]TWRP / OrangeFox / PBRP[/B] as a GitHub Release!
+  [*][B]Realistic First-Boot Scope:[/B] [B]Boot + Touch + ADB + OTG/SD + Flashing[/B] (FBE [ICODE]/data[/ICODE] decryption flags are preserved as comments in [ICODE]recovery.fstab[/ICODE] for optional manual bringup).
+  [/LIST]
+[*][B][COLOR=#9B59B6]Mode 2 — Custom ROM Bringup Skeleton (AOSP / LineageOS):[/COLOR][/B]
+  [LIST]
+  [*][B]On-Device (~15–50 MB — NO 8 GB Full Dump!):[/B] Collects all [ICODE]*.prop[/ICODE] files, VINTF manifests + [ICODE]lshal[/ICODE] (exact AIDL/HIDL HAL versions), [ICODE]init.*.rc[/ICODE], [ICODE]fstab.*[/ICODE], audio/media XMLs, overlay list, [ICODE]lpdump[/ICODE] partition sizes, vendor SELinux contexts, and a deep vendor scan for [ICODE]proprietary-files.txt[/ICODE].
+  [*][B]Optional Local PC Toggle:[/B] Back up actual [ICODE]/vendor[/ICODE] & [ICODE]/odm[/ICODE] blobs to a [B]separate[/B] [ICODE]/sdcard/ANI-DT-Forge/local_blobs_<codename>.tar[/ICODE] for your local Linux build machine ([COLOR=#DC2626][B]never upload to GitHub![/B][/COLOR]).
+  [*][B]In GitHub Actions:[/B] Generates and commits a clean, clone-ready bringup skeleton ([ICODE]BoardConfig.mk[/ICODE], [ICODE]device.mk[/ICODE], [ICODE]lineage_<codename>.mk[/ICODE], [ICODE]AndroidProducts.mk[/ICODE], categorized [ICODE]proprietary-files.txt[/ICODE], modern Python [ICODE]extract-files.py[/ICODE] & [ICODE]setup-makefiles.py[/ICODE], and [ICODE]BRINGUP_CHECKLIST.md[/ICODE]) — ready for your local Linux build PC!
+  [/LIST]
+[/LIST]
+
+[CENTER][COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
+
+[SIZE=5][B][COLOR=#0099CC]Downloads & Quickstart[/COLOR][/B][/SIZE]
+[B]GitHub Releases:[/B] [URL=https://github.com/Miustone/ANI-DeviceTree-Forge/releases]https://github.com/Miustone/ANI-DeviceTree-Forge/releases[/URL]
+
+[LIST=1]
+[*]Download [B][COLOR=#00AA55]ANI-DT-Forge.zip[/COLOR][/B] and flash it in [B]Magisk / KernelSU / APatch[/B] (Volume Keys) or in [B]Custom Recovery[/B] (Touch GUI).
+[*]Select [B]Mode 1 (Recovery Dump)[/B], [B]Mode 2 (Custom ROM Dump)[/B], or [B]Dual Dump[/B].
+[*]Grab your compact dump archive from [ICODE]/sdcard/ANI-DT-Forge/[/ICODE] ([ICODE]recovery_dump_<codename>.zip[/ICODE] or [ICODE]rom_dump_<codename>.zip[/ICODE]).
+[*][B]Fork[/B] [URL=https://github.com/Miustone/ANI-DeviceTree-Forge]Miustone/ANI-DeviceTree-Forge[/URL] on GitHub.
+[*]Run [B]Actions → Generate Recovery Tree & Build (Mode 1)[/B] or [B]Generate Custom ROM Bringup Tree (Mode 2)[/B] by passing a direct download link ([ICODE]dump_url[/ICODE]) or committing the compact ZIP into [ICODE]dumps/[/ICODE].
+[/LIST]
+
+[CENTER][COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
+
+[SIZE=5][B][COLOR=#DC2626]Important Safety Warnings[/COLOR][/B][/SIZE]
+[LIST]
+[*][B][COLOR=#DC2626]ALWAYS test with [ICODE]fastboot boot[/ICODE] before flashing![/COLOR][/B] Run [ICODE]fastboot boot recovery.img[/ICODE] (or [ICODE]vendor_boot.img[/ICODE] / [ICODE]boot.img[/ICODE]) first to verify display, touch, and ADB without risking your partitions.
+[*][B][COLOR=#E67E22]Android 12–16+ [ICODE]vendor_boot[/ICODE] Devices:[/COLOR][/B] Never flash an untested [ICODE]vendor_boot.img[/ICODE] without keeping your stock [ICODE]vendor_boot.img[/ICODE] backup (already safely archived inside [ICODE]recovery_dump_<codename>.zip[/ICODE]!) ready on your PC.
+[*][B][COLOR=#E67E22]Local Vendor Blobs:[/COLOR][/B] Never upload [ICODE]local_blobs_<codename>.tar[/ICODE] to GitHub — keep it on your local Linux build machine and pass it to [ICODE]./extract-files.py[/ICODE].
+[/LIST]
+
+[CENTER][COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
+
+[SIZE=4][B][COLOR=#0099CC]Links & Credits[/COLOR][/B][/SIZE]
+[LIST]
+[*][B]Source Code, Workflows & Releases (GitHub):[/B] [URL=https://github.com/Miustone/ANI-DeviceTree-Forge]https://github.com/Miustone/ANI-DeviceTree-Forge[/URL]
+[*][B]Powered by AROMA-Next-Installer (ANI) & aroma-next-action:[/B] [URL=https://github.com/Miustone/AROMA-Next-Installer]ANI GitHub[/URL] • [URL=https://xdaforums.com/t/aroma-next-installer.4809387/]ANI XDA Thread[/URL] • [URL=https://github.com/Miustone/aroma-next-action]aroma-next-action[/URL]
+[*][B]Upstream Tools & Inspiration:[/B] [URL=https://github.com/twrpdtgen/twrpdtgen]twrpdtgen[/URL] (Sebastiano Barezzi) • [URL=https://github.com/1ndevelopment/Action-OFRP-Builder]Action-OFRP-Builder[/URL] (CI workflow inspiration)
+[*][B]Author & Support:[/B] [URL=https://xdaforums.com/m/miustone.4756773/][COLOR=#00AA55]Miustone[/COLOR][/URL] (XDA & [URL=https://github.com/Miustone]GitHub[/URL])
+[/LIST]

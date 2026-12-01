@@ -1,0 +1,6 @@
+# Place your on-device dump archive here if you prefer committing it to your fork
+# instead of passing a direct download URL via workflow_dispatch:
+#   - dumps/recovery_dump_<codename>.zip   (for Mode 1: Recovery Tree & Auto-Build)
+#   - dumps/rom_dump_<codename>.zip        (for Mode 2: Custom ROM Bringup Tree)
+#
+# NOTE: Never upload local_blobs_<codename>.tar here — keep local vendor blobs on your PC!

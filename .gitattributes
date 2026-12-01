@@ -1,0 +1,14 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.mk text eol=lf
+*.bp text eol=lf
+*.rc text eol=lf
+*.prop text eol=lf
+*.edify text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+aroma-config text eol=lf
+updater-script text eol=lf
+update-binary text eol=lf
+magisk-installer text eol=lf

@@ -1,0 +1,77 @@
+#!/sbin/sh
+# ANI-DeviceTree-Forge — Universal Magisk / KernelSU / APatch & Recovery Bridge
+#
+# Why this custom override exists:
+#   ANI-DeviceTree-Forge is a READ-ONLY on-device dumper.
+#   - In BOOTMODE=1 (Magisk App): delegates to /data/adb/magisk/util_functions.sh
+#     so Magisk runs customize.sh cleanly (and customize.sh invokes ANI VolKey mode).
+#   - In BOOTMODE=0 (Custom Recovery): runs customize.sh directly inside /tmp
+#     WITHOUT requiring /data/adb or decrypted /data, and leaves zero module clutter.
+
+OUTFD="$2"
+ZIPFILE="$3"
+
+ui_print() {
+  if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+    printf 'ui_print %s\nui_print\n' "$1" > "/proc/self/fd/$OUTFD" 2>/dev/null && return 0
+  fi
+  printf '%s\n' "$1"
+}
+
+abort() {
+  ui_print "! $1"
+  exit 1
+}
+
+# Booted Android (Magisk App): hand off to Magisk's standard install_module
+if [ "$BOOTMODE" = "true" ] || [ "$BOOTMODE" = "1" ]; then
+  if [ -f /data/adb/magisk/util_functions.sh ]; then
+    . /data/adb/magisk/util_functions.sh
+    install_module
+    exit $?
+  fi
+fi
+
+# Custom Recovery (BOOTMODE=0) or standalone root shell fallback:
+# Run directly in /tmp without requiring /data/adb or writing any Magisk module.
+WORK="/tmp/ani-dt-forge-work"
+MODTMP="/tmp/ani-dt-forge-mod"
+rm -rf "$WORK" "$MODTMP"
+mkdir -p "$WORK" "$MODTMP"
+
+if ! unzip -o "$ZIPFILE" -d "$WORK" >/dev/null 2>&1; then
+  abort "Failed to unpack archive: $ZIPFILE"
+fi
+
+export MODPATH="$MODTMP"
+export TMPDIR="$WORK"
+export ZIPFILE
+export OUTFD
+export BOOTMODE="${BOOTMODE:-false}"
+export ANI_STANDALONE_RECOVERY=1
+
+set_perm() {
+  chown "$2:$3" "$1" 2>/dev/null || true
+  chmod "$4" "$1" 2>/dev/null || true
+}
+
+set_perm_recursive() {
+  find "$1" -type d 2>/dev/null | while IFS= read -r d; do
+    chown "$2:$3" "$d" 2>/dev/null || true
+    chmod "$4" "$d" 2>/dev/null || true
+  done
+  find "$1" -type f 2>/dev/null | while IFS= read -r f; do
+    chown "$2:$3" "$f" 2>/dev/null || true
+    chmod "$5" "$f" 2>/dev/null || true
+  done
+}
+
+RC=0
+if [ -f "$WORK/customize.sh" ]; then
+  . "$WORK/customize.sh" || RC=$?
+else
+  abort "Missing customize.sh inside archive."
+fi
+
+rm -rf "$WORK" "$MODTMP" 2>/dev/null || true
+exit "$RC"

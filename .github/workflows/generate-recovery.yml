@@ -1,0 +1,330 @@
+name: Generate Recovery Tree & Build (Mode 1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dump_source:
+        description: 'Path to recovery dump inside this fork (e.g. dumps/recovery_dump_codename.zip)'
+        required: false
+        default: ''
+      dump_url:
+        description: 'OR direct download URL to recovery_dump_<codename>.zip / .tar.gz'
+        required: false
+        default: ''
+      recovery_flavor:
+        description: 'Target Custom Recovery flavor'
+        required: true
+        type: choice
+        default: 'twrp'
+        options:
+          - twrp
+          - orangefox
+          - pbrp
+      manifest_branch:
+        description: 'Recovery manifest branch (leave "auto" for recommended Android 12.1 / A13-16 compatible manifest)'
+        required: false
+        default: 'auto'
+      build_target_override:
+        description: 'Build target image override ("auto" detects recovery / vendorboot / boot from dump)'
+        required: false
+        type: choice
+        default: 'auto'
+        options:
+          - auto
+          - recovery
+          - vendorboot
+          - boot
+      maintainer:
+        description: 'Maintainer name stamped into OrangeFox/PBRP/Report metadata'
+        required: false
+        default: 'ANI-DeviceTree-Forge'
+      generate_tree_only:
+        description: 'Generate & commit device tree only (skip ~45-min recovery compilation)'
+        required: false
+        type: boolean
+        default: false
+      commit_tree:
+        description: 'Commit generated device/<vendor>/<codename> tree back to this fork'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  generate-tree:
+    name: Generate & Patch Recovery Device Tree
+    runs-on: ubuntu-latest
+    outputs:
+      vendor: ${{ steps.gen.outputs.vendor }}
+      codename: ${{ steps.gen.outputs.codename }}
+      device_path: ${{ steps.gen.outputs.device_path }}
+      makefile_name: ${{ steps.gen.outputs.makefile_name }}
+      build_target: ${{ steps.gen.outputs.build_target }}
+      ab_device: ${{ steps.gen.outputs.ab_device }}
+      virtual_ab: ${{ steps.gen.outputs.virtual_ab }}
+      gki_modules_count: ${{ steps.gen.outputs.gki_modules_count }}
+    steps:
+      - name: Restrict manual builds to repository owner
+        if: github.event.repository.owner.login != github.event.sender.login
+        run: |
+          echo "Only the fork owner may dispatch recovery builds."
+          exit 1
+
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Fetch recovery dump archive
+        id: fetch
+        env:
+          DUMP_SOURCE: ${{ inputs.dump_source }}
+          DUMP_URL: ${{ inputs.dump_url }}
+        run: |
+          mkdir -p /tmp/forge-dump
+          if [ -n "$DUMP_URL" ]; then
+            echo "[forge] Downloading dump from URL..."
+            curl -fL --retry 3 --retry-delay 5 -o /tmp/forge-dump/input_dump "$DUMP_URL"
+            echo "dump_path=/tmp/forge-dump/input_dump" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DUMP_SOURCE" ]; then
+            if [ ! -e "$DUMP_SOURCE" ]; then
+              echo "::error::dump_source path '$DUMP_SOURCE' not found in repository."
+              exit 1
+            fi
+            echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
+          else
+            # Auto-detect single dump inside dumps/
+            FOUND="$(find dumps -maxdepth 1 -type f \( -name 'recovery_dump_*.zip' -o -name 'recovery_dump_*.tar.gz' \) | head -n1)"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Provide either dump_source, dump_url, or commit dumps/recovery_dump_<codename>.zip"
+              exit 1
+            fi
+            echo "[forge] Auto-detected dump: $FOUND"
+            echo "dump_path=$(realpath "$FOUND")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Python & twrpdtgen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install generator dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r generator/requirements.txt || echo "::warning::twrpdtgen install failed; built-in fallback generator will be used."
+
+      - name: Generate & live-patch recovery device tree
+        id: gen
+        env:
+          RECOVERY_FLAVOR: ${{ inputs.recovery_flavor }}
+          MAINTAINER: ${{ inputs.maintainer }}
+        run: |
+          python3 generator/build_recovery_dt.py \
+            --dump "${{ steps.fetch.outputs.dump_path }}" \
+            --output-dir . \
+            --recovery-flavor "$RECOVERY_FLAVOR" \
+            --maintainer "$MAINTAINER" \
+            --meta-out /tmp/forge-dump/build_meta.json
+
+      - name: Upload generated device tree artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-device-tree-${{ steps.gen.outputs.codename }}
+          path: |
+            ${{ steps.gen.outputs.device_path }}
+            /tmp/forge-dump/build_meta.json
+
+      - name: Commit generated device tree to fork
+        if: inputs.commit_tree == true
+        env:
+          DEVICE_PATH: ${{ steps.gen.outputs.device_path }}
+          CODENAME: ${{ steps.gen.outputs.codename }}
+          FLAVOR: ${{ inputs.recovery_flavor }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$DEVICE_PATH"
+          if git diff --cached --quiet; then
+            echo "[forge] Device tree unchanged; skipping commit."
+          else
+            git commit -m "forge(recovery): generate ${FLAVOR} tree for ${CODENAME} [skip ci]"
+            git push
+          fi
+
+      - name: Publish Tree Report to Job Summary
+        run: |
+          if [ -f "${{ steps.gen.outputs.device_path }}/FORGE_REPORT.md" ]; then
+            cat "${{ steps.gen.outputs.device_path }}/FORGE_REPORT.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build-recovery:
+    name: Compile Recovery Image (${{ inputs.recovery_flavor }})
+    needs: generate-tree
+    if: inputs.generate_tree_only != true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Aggressive Runner Disk Cleanup (Free ~30 GB for Android Build)
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/.ghcup \
+            /usr/share/swift \
+            /usr/local/julia* \
+            /usr/share/miniconda \
+            /opt/az
+          docker system prune -af 2>/dev/null || true
+          sudo apt-get clean
+          df -h
+
+      - name: Configure 12 GB Swap Space
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 12G /mnt/forge_swapfile
+          sudo chmod 600 /mnt/forge_swapfile
+          sudo mkswap /mnt/forge_swapfile
+          sudo swapon /mnt/forge_swapfile
+          free -h
+
+      - name: Install Android Recovery Build Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            aria2 bc bison build-essential ccache cpio curl flex \
+            g++-multilib gcc-multilib git git-lfs gnupg gperf \
+            imagemagick lib32ncurses5-dev lib32z1-dev liblz4-tool \
+            libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev \
+            libxml2 libxml2-utils lzop pngcrush python-is-python3 \
+            rsync schedtool squashfs-tools xsltproc zip zlib1g-dev
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name "ANI-DeviceTree-Forge"
+          git config --global user.email "forge@users.noreply.github.com"
+          git config --global color.ui false
+
+      - name: Resolve manifest & sync recovery source tree
+        id: sync
+        env:
+          FLAVOR: ${{ inputs.recovery_flavor }}
+          REQ_BRANCH: ${{ inputs.manifest_branch }}
+        run: |
+          WORK="$HOME/recovery_build"
+          mkdir -p "$WORK"
+          cd "$WORK"
+
+          if [ "$FLAVOR" = "orangefox" ]; then
+            BRANCH="${REQ_BRANCH}"
+            [ "$BRANCH" = "auto" ] && BRANCH="12.1"
+            SRC_DIR="$WORK/fox_${BRANCH}"
+            git clone --depth=1 https://gitlab.com/OrangeFox/sync.git "$WORK/ofrp_sync"
+            cd "$WORK/ofrp_sync"
+            ./orangefox_sync.sh --branch "$BRANCH" --path "$SRC_DIR"
+          elif [ "$FLAVOR" = "pbrp" ]; then
+            BRANCH="${REQ_BRANCH}"
+            [ "$BRANCH" = "auto" ] && BRANCH="android-12.1"
+            SRC_DIR="$WORK/pbrp"
+            mkdir -p "$SRC_DIR" && cd "$SRC_DIR"
+            repo init --depth=1 -u https://github.com/PitchBlackRecoveryProject/manifest_pb.git -b "$BRANCH"
+            repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+          else
+            BRANCH="${REQ_BRANCH}"
+            [ "$BRANCH" = "auto" ] && BRANCH="twrp-12.1"
+            SRC_DIR="$WORK/twrp"
+            mkdir -p "$SRC_DIR" && cd "$SRC_DIR"
+            repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b "$BRANCH"
+            repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+          fi
+
+          echo "src_dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          df -h
+
+      - name: Inject generated device tree into recovery source
+        uses: actions/download-artifact@v4
+        with:
+          name: recovery-device-tree-${{ needs.generate-tree.outputs.codename }}
+          path: ${{ steps.sync.outputs.src_dir }}/${{ needs.generate-tree.outputs.device_path }}
+
+      - name: Compile Recovery Image
+        id: compile
+        shell: bash
+        env:
+          SRC_DIR: ${{ steps.sync.outputs.src_dir }}
+          FLAVOR: ${{ inputs.recovery_flavor }}
+          CODENAME: ${{ needs.generate-tree.outputs.codename }}
+          MAKEFILE_NAME: ${{ needs.generate-tree.outputs.makefile_name }}
+          DETECTED_TARGET: ${{ needs.generate-tree.outputs.build_target }}
+          TARGET_OVERRIDE: ${{ inputs.build_target_override }}
+          AB_DEVICE: ${{ needs.generate-tree.outputs.ab_device }}
+          VIRTUAL_AB: ${{ needs.generate-tree.outputs.virtual_ab }}
+          MAINTAINER: ${{ inputs.maintainer }}
+        run: |
+          cd "$SRC_DIR"
+          TARGET="$DETECTED_TARGET"
+          [ "$TARGET_OVERRIDE" != "auto" ] && TARGET="$TARGET_OVERRIDE"
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+          set +e
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL="C"
+
+          if [ "$FLAVOR" = "orangefox" ]; then
+            export FOX_BUILD_DEVICE="$CODENAME"
+            export OF_MAINTAINER="$MAINTAINER"
+            export OF_AB_DEVICE="$AB_DEVICE"
+            export OF_VIRTUAL_AB_DEVICE="$VIRTUAL_AB"
+            export OF_USE_MAGISKBOOT=1
+            export OF_USE_MAGISKBOOT_FOR_ALL_PATCHES=1
+            export OF_DONT_PATCH_ENCRYPTED_DEVICE=1
+            export OF_NO_TREBLE_COMPATIBILITY_CHECK=1
+          fi
+
+          set -e
+          lunch "${MAKEFILE_NAME}-eng"
+          mka adbd "${TARGET}image" -j$(nproc --all)
+
+          OUT_PROD="$SRC_DIR/out/target/product/$CODENAME"
+          mkdir -p "$HOME/forge_release"
+          find "$OUT_PROD" -maxdepth 1 -type f \( -name '*.img' -o -name '*OrangeFox*.zip' -o -name '*PBRP*.zip' \) \
+            -exec cp -v {} "$HOME/forge_release/" \;
+          cp -f "$SRC_DIR/${{ needs.generate-tree.outputs.device_path }}/FORGE_REPORT.md" "$HOME/forge_release/" 2>/dev/null || true
+          ls -lh "$HOME/forge_release"
+
+      - name: Upload Built Recovery Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.recovery_flavor }}-${{ needs.generate-tree.outputs.codename }}-${{ steps.compile.outputs.target }}
+          path: ~/forge_release/*
+
+      - name: Publish Recovery GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: recovery-${{ needs.generate-tree.outputs.codename }}-${{ inputs.recovery_flavor }}-${{ github.run_id }}
+          name: "${{ inputs.recovery_flavor }} for ${{ needs.generate-tree.outputs.codename }} (${{ steps.compile.outputs.target }}image)"
+          prerelease: true
+          files: |
+            ~/forge_release/*.img
+            ~/forge_release/*.zip
+            ~/forge_release/FORGE_REPORT.md
+          body: |
+            ## ANI-DeviceTree-Forge Automated Recovery Build
+
+            - **Device:** `${{ needs.generate-tree.outputs.vendor }}/${{ needs.generate-tree.outputs.codename }}`
+            - **Flavor / Branch:** `${{ inputs.recovery_flavor }}` (`${{ steps.sync.outputs.branch }}`)
+            - **Build Target:** `${{ steps.compile.outputs.target }}image`
+            - **Bundled GKI `.ko` Modules:** `${{ needs.generate-tree.outputs.gki_modules_count }}`
+
+            > **SAFETY WARNING:** Always test temporarily via `fastboot boot` first before flashing to `recovery`, `boot`, or `vendor_boot`!
+            > Keep your stock partition backup from `/sdcard/ANI-DT-Forge/recovery_dump_${{ needs.generate-tree.outputs.codename }}.zip`.
+            >
+            > **Target Scope:** Boot + Touch + ADB + OTG/SD + Flashing. FBE `/data` decryption is an optional manual post-bringup step.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

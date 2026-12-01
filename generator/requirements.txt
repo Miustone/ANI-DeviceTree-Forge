@@ -1,0 +1,4 @@
+# Python dependencies for ANI-DeviceTree-Forge cloud generators
+# Note: generator/common.py and generator/build_rom_dt.py use Python stdlib only.
+# twrpdtgen is used by generator/build_recovery_dt.py (with a built-in fallback if absent).
+twrpdtgen>=3.0.0

@@ -1,0 +1,23 @@
+# Build & packaging outputs
+dist/
+out/
+build/
+*.zip
+!dumps/*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.img
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

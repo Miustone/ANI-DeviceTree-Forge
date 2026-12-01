@@ -1,0 +1,212 @@
+###
+# ANI-DeviceTree-Forge — Dual-Mode On-Device Dumper Wizard
+# Powered by AROMA-Next-Installer (ANI)
+#
+# Single configuration supporting:
+#   - Custom Recovery (BOOTMODE=0): 60-120Hz Material 3 Touch GUI (+ ANF)
+#   - Magisk / KernelSU / APatch (BOOTMODE=1): Native C Volume Key Selector
+###
+
+ini_set("rom_name",    "ANI-DeviceTree-Forge");
+ini_set("rom_version", "1.0.0");
+ini_set("rom_author",  "Miustone");
+ini_set("rom_device",  "Universal Android 10-16+");
+ini_set("rom_date",    "2026");
+
+anisplash(
+    2,
+    "splash/a1", 350,
+    "splash/a2", 30,
+    "splash/a3", 30,
+    "splash/a4", 30,
+    "splash/a5", 30,
+    "splash/a6", 30
+);
+
+fontresload("0", "ttf/GoogleSans-Regular.ttf;ttf/Roboto-Regular.ttf;ttf/DroidSansFallback.ttf;", "12");
+fontresload("1", "ttf/GoogleSans-Regular.ttf;ttf/Roboto-Regular.ttf;ttf/DroidSansFallback.ttf;", "14");
+
+theme("amoled");
+accent("cyan");
+ini_set("transition", "fade");
+
+# Extract and run live hardware/partition probe (works in BOOTMODE=0 and BOOTMODE=1!)
+pleasewait("Probing device hardware & partition layout...");
+ziptotmp("scripts/common.sh", "common.sh");
+ziptotmp("scripts/probe_device.sh", "probe_device.sh");
+exec("/sbin/sh", "/tmp/aroma/probe_device.sh");
+
+setvar("dev_codename", prop("device.prop", "codename"));
+setvar("dev_brand",    prop("device.prop", "brand"));
+setvar("dev_model",    prop("device.prop", "model"));
+setvar("dev_android",  prop("device.prop", "android_ver"));
+setvar("dev_sdk",      prop("device.prop", "sdk_ver"));
+setvar("dev_arch",     prop("device.prop", "arch"));
+setvar("dev_kernel",   prop("device.prop", "kernel_ver"));
+setvar("dev_gki",      prop("device.prop", "gki_label"));
+setvar("dev_ab",       prop("device.prop", "ab_label"));
+setvar("dev_slot",     prop("device.prop", "slot_label"));
+setvar("dev_dyn",      prop("device.prop", "dyn_label"));
+setvar("dev_rec_type", prop("device.prop", "rec_type"));
+setvar("dev_dlkm",     prop("device.prop", "dlkm_label"));
+setvar("dev_outdir",   prop("device.prop", "out_dir"));
+setvar("dev_free_mb",  prop("device.prop", "free_mb"));
+
+viewbox(
+    "ANI-DeviceTree-Forge",
+    "<b>" + ini_get("rom_name") + "</b> v" + ini_get("rom_version") + "\n" +
+    "<#selectbg_g>Read-Only On-Device Recovery & Custom ROM Tree Dumper</#>\n\n" +
+    "<b>Detected Hardware:</b>\n" +
+    "<*>Device: <b>" + getvar("dev_brand") + " " + getvar("dev_model") + "</b> (" + getvar("dev_codename") + ")</*>\n" +
+    "<*>Android: " + getvar("dev_android") + " (API " + getvar("dev_sdk") + ") • " + getvar("dev_arch") + "</*>\n" +
+    "<*>Kernel: " + getvar("dev_kernel") + " [" + getvar("dev_gki") + "]</*>\n" +
+    "<*>Layout: " + getvar("dev_ab") + " (" + getvar("dev_slot") + ") • " + getvar("dev_dyn") + "</*>\n" +
+    "<*>Recovery Target: <b>" + getvar("dev_rec_type") + "</b> • Modules: " + getvar("dev_dlkm") + "</*>\n" +
+    "<*>Output: " + getvar("dev_outdir") + " (" + getvar("dev_free_mb") + " MB free)</*>\n\n" +
+    "<i>Zero partitions are modified. Generated dumps are saved locally for your GitHub Actions fork.</i>",
+    "@welcome"
+);
+
+gotolabel("main_menu");
+
+if is_volkey() == "1" then
+    menubox(
+        "Select Forge Mode",
+        "Choose what to collect from " + getvar("dev_codename") + ":",
+        "@customize",
+        "mode.prop",
+        "Recovery Device Tree Dump (~40-120 MB)",
+            "Dumps boot/recovery/vendor_boot, live fstab & GKI touch .ko modules for TWRP/OrangeFox/PBRP",
+            "@install",
+        "Custom ROM Bringup Dump (~15-50 MB)",
+            "Collects props, VINTF, lshal, init.rc, SELinux & proprietary-files scan for AOSP/LineageOS",
+            "@personalize",
+        "Dual Dump (Recovery + Custom ROM)",
+            "Generates both recovery_dump and rom_dump archives in a single pass",
+            "@apps"
+    );
+else
+    menubox(
+        "Select Forge Mode",
+        "Choose what to collect from " + getvar("dev_codename") + ":",
+        "@customize",
+        "mode.prop",
+        "Recovery Device Tree Dump (~40-120 MB)",
+            "Dumps boot/recovery/vendor_boot, live fstab & GKI touch .ko modules for TWRP/OrangeFox/PBRP",
+            "@install",
+        "Custom ROM Bringup Dump (~15-50 MB)",
+            "Collects props, VINTF, lshal, init.rc, SELinux & proprietary-files scan for AOSP/LineageOS",
+            "@personalize",
+        "Dual Dump (Recovery + Custom ROM)",
+            "Generates both recovery_dump and rom_dump archives in a single pass",
+            "@apps",
+        "Open AROMA-Next Filemanager (ANF)",
+            "Inspect existing dumps in " + getvar("dev_outdir") + " or manage modules",
+            "@info"
+    );
+endif;
+
+setvar("forge_mode", prop("mode.prop", "selected"));
+
+if getvar("forge_mode") == "4" then
+    filemanager(getvar("dev_outdir"));
+    goto("main_menu");
+endif;
+
+# Mode 1 (Recovery) or Mode 3 (Dual) Options
+if getvar("forge_mode") == "1" || getvar("forge_mode") == "3" then
+    form(
+        "Recovery Dump Options",
+        "Configure partition images and GKI kernel modules for " + getvar("dev_codename") + ":",
+        "@install",
+        "rec_opts.prop",
+        "ko_mode",       "GKI Touch & Display Kernel Modules (.ko)", "", "group",
+          "smart",       "Smart Touch & Display .ko (Recommended)",
+                         "Collects recovery/touch/display/input modules + modules.dep closure", "select.selected",
+          "all",         "All Loaded vendor_dlkm .ko Modules",
+                         "Collects every currently loaded vendor/odm kernel module (larger archive)", "select",
+          "none",        "Skip .ko Modules",
+                         "Only for legacy non-GKI kernels with built-in touchscreen drivers", "select",
+        "partitions",    "Additional Partition Images", "", "group",
+          "include_boot","Include boot.img",
+                         "Required for recovery-as-boot and GKI vendor_boot pairing", "check.checked",
+          "include_dtbo","Include dtbo & init_boot (if present)",
+                         "Recommended for Android 13-16+ GKI 2.0 devices", "check.checked",
+          "include_vbmeta","Include vbmeta header (read-only)",
+                         "Captures AVB metadata for reference only", "check"
+    );
+endif;
+
+# Mode 2 (Custom ROM) or Mode 3 (Dual) Options
+if getvar("forge_mode") == "2" || getvar("forge_mode") == "3" then
+    form(
+        "Custom ROM Bringup Options",
+        "Configure metadata collection for AOSP / LineageOS skeleton generation:",
+        "@personalize",
+        "rom_opts.prop",
+        "metadata",       "Compact GitHub-Ready Metadata (~15-50 MB)", "", "group",
+          "scan_vendor",  "Vendor & ODM Proprietary Blob Scan",
+                          "Scans libs, HALs, firmware & binaries to build categorized proprietary-files.txt", "check.checked",
+          "dump_selinux", "SELinux Contexts & Vendor Policies",
+                          "Collects vendor_file_contexts, property_contexts, service_contexts & .cil files", "check.checked",
+          "dump_overlays","Audio/Media XMLs & Overlay Inventory",
+                          "Collects mixer_paths, audio/media XMLs, permissions & installed overlays list", "check.checked",
+        "local_backup",   "Optional Local PC Backup (NOT for GitHub!)", "", "group",
+          "local_blobs",  "Backup Vendor Blobs to separate local .tar",
+                          "Saves /vendor & /odm blobs to local_blobs_<codename>.tar (~0.5-2.5 GB, keep on PC!)", "check"
+    );
+endif;
+
+# Build dynamic summary string
+if getvar("forge_mode") == "1" then
+    setvar("mode_summary", "Mode 1: Recovery Device Tree Dump -> recovery_dump_" + getvar("dev_codename") + ".zip");
+endif;
+if getvar("forge_mode") == "2" then
+    setvar("mode_summary", "Mode 2: Custom ROM Bringup Dump -> rom_dump_" + getvar("dev_codename") + ".zip");
+endif;
+if getvar("forge_mode") == "3" then
+    setvar("mode_summary", "Dual Mode: Recovery + Custom ROM Dumps -> recovery_dump & rom_dump archives");
+endif;
+
+ini_set("text_next", "Start Dump");
+ini_set("icon_next", "@installbutton");
+
+viewbox(
+    "Ready to Forge",
+    "<b>Summary:</b>\n" +
+    "<#selectbg_g>" + getvar("mode_summary") + "</#>\n\n" +
+    "<*>Target Device: <b>" + getvar("dev_codename") + "</b> (" + getvar("dev_rec_type") + ")</*>\n" +
+    "<*>Output Folder: <b>" + getvar("dev_outdir") + "</b></*>\n" +
+    "<*>Free Storage: " + getvar("dev_free_mb") + " MB</*>\n\n" +
+    "Press <b>Start Dump</b> to begin read-only extraction.\n" +
+    "<i>Do not lock or reboot the device while dumping partitions.</i>",
+    "@install"
+);
+
+ini_set("text_next", "Next");
+ini_set("icon_next", "@next");
+
+setvar("retstatus",
+    install(
+        "Forging Device Dump",
+        "Collecting partitions, live metadata & modules...",
+        "@install",
+        "Dump finished (exit status: " + getvar("retstatus") + ")."
+    )
+);
+
+ini_set("text_next", "Finish");
+ini_set("icon_next", "@finish");
+
+viewbox(
+    "Forge Complete",
+    "<#selectbg_g><b>On-Device Extraction Finished!</b></#>\n\n" +
+    "Your dump archive(s) have been saved to:\n" +
+    "<b>" + getvar("dev_outdir") + "</b>\n\n" +
+    "<b>Next Steps:</b>\n" +
+    "<*>1. Fork <b>ANI-DeviceTree-Forge</b> on GitHub.</*>\n" +
+    "<*>2. Upload the compact dump ZIP (or provide a direct URL) to GitHub Actions.</*>\n" +
+    "<*>3. Run <b>Generate Recovery Tree & Build</b> or <b>Generate Custom ROM Tree</b>.</*>\n\n" +
+    "<i>Reminder: Always test custom recoveries with <b>fastboot boot</b> before flashing!</i>",
+    "@welcome"
+);

@@ -1,0 +1,151 @@
+name: Generate Custom ROM Bringup Tree (Mode 2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dump_source:
+        description: 'Path to ROM metadata dump inside this fork (e.g. dumps/rom_dump_codename.zip)'
+        required: false
+        default: ''
+      dump_url:
+        description: 'OR direct download URL to rom_dump_<codename>.zip / .tar.gz'
+        required: false
+        default: ''
+      rom_flavor:
+        description: 'Target Custom ROM skeleton flavor'
+        required: true
+        type: choice
+        default: 'lineage'
+        options:
+          - lineage
+          - aosp
+      target_branch:
+        description: 'Target ROM branch label (e.g. lineage-22.2, lineage-23.0, android-15.0)'
+        required: false
+        default: 'lineage-22.2'
+      maintainer:
+        description: 'Maintainer name'
+        required: false
+        default: 'ANI-DeviceTree-Forge'
+      commit_tree:
+        description: 'Commit generated device/<vendor>/<codename> skeleton back to this fork'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  generate-rom-tree:
+    name: Generate Custom ROM Bringup Skeleton
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restrict workflow dispatch to repository owner
+        if: github.event.repository.owner.login != github.event.sender.login
+        run: |
+          echo "Only the fork owner may dispatch bringup tree generation."
+          exit 1
+
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Fetch ROM metadata dump archive
+        id: fetch
+        env:
+          DUMP_SOURCE: ${{ inputs.dump_source }}
+          DUMP_URL: ${{ inputs.dump_url }}
+        run: |
+          mkdir -p /tmp/forge-rom-dump
+          if [ -n "$DUMP_URL" ]; then
+            echo "[forge] Downloading ROM metadata dump from URL..."
+            curl -fL --retry 3 --retry-delay 5 -o /tmp/forge-rom-dump/input_dump "$DUMP_URL"
+            echo "dump_path=/tmp/forge-rom-dump/input_dump" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DUMP_SOURCE" ]; then
+            if [ ! -e "$DUMP_SOURCE" ]; then
+              echo "::error::dump_source path '$DUMP_SOURCE' not found in repository."
+              exit 1
+            fi
+            echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
+          else
+            FOUND="$(find dumps -maxdepth 1 -type f \( -name 'rom_dump_*.zip' -o -name 'rom_dump_*.tar.gz' \) | head -n1)"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Provide dump_source, dump_url, or commit dumps/rom_dump_<codename>.zip"
+              exit 1
+            fi
+            echo "[forge] Auto-detected ROM dump: $FOUND"
+            echo "dump_path=$(realpath "$FOUND")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate AOSP / LineageOS bringup tree skeleton
+        id: gen
+        env:
+          ROM_FLAVOR: ${{ inputs.rom_flavor }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          MAINTAINER: ${{ inputs.maintainer }}
+        run: |
+          python3 generator/build_rom_dt.py \
+            --dump "${{ steps.fetch.outputs.dump_path }}" \
+            --output-dir . \
+            --rom-flavor "$ROM_FLAVOR" \
+            --target-branch "$TARGET_BRANCH" \
+            --maintainer "$MAINTAINER" \
+            --meta-out /tmp/forge-rom-dump/rom_meta.json
+
+      - name: Validate generated bringup tree scripts & required makefiles
+        env:
+          DEVICE_PATH: ${{ steps.gen.outputs.device_path }}
+          PRODUCT_NAME: ${{ steps.gen.outputs.product_name }}
+        run: |
+          for req in \
+            "$DEVICE_PATH/Android.bp" \
+            "$DEVICE_PATH/Android.mk" \
+            "$DEVICE_PATH/AndroidProducts.mk" \
+            "$DEVICE_PATH/BoardConfig.mk" \
+            "$DEVICE_PATH/device.mk" \
+            "$DEVICE_PATH/${PRODUCT_NAME}.mk" \
+            "$DEVICE_PATH/proprietary-files.txt" \
+            "$DEVICE_PATH/extract-files.py" \
+            "$DEVICE_PATH/setup-makefiles.py" \
+            "$DEVICE_PATH/BRINGUP_CHECKLIST.md"; do
+            test -f "$req" || { echo "::error::Missing generated file: $req"; exit 1; }
+          done
+          python3 -m py_compile "$DEVICE_PATH/extract-files.py" "$DEVICE_PATH/setup-makefiles.py"
+          echo "[OK] Validated all generated bringup files for $DEVICE_PATH"
+
+      - name: Upload bringup tree artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rom-bringup-tree-${{ steps.gen.outputs.codename }}
+          path: |
+            ${{ steps.gen.outputs.device_path }}
+            /tmp/forge-rom-dump/rom_meta.json
+
+      - name: Commit generated bringup tree to fork
+        if: inputs.commit_tree == true
+        env:
+          DEVICE_PATH: ${{ steps.gen.outputs.device_path }}
+          CODENAME: ${{ steps.gen.outputs.codename }}
+          ROM_FLAVOR: ${{ inputs.rom_flavor }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$DEVICE_PATH"
+          if git diff --cached --quiet; then
+            echo "[forge] Bringup tree unchanged; skipping commit."
+          else
+            git commit -m "forge(rom): generate ${ROM_FLAVOR} (${TARGET_BRANCH}) bringup tree for ${CODENAME} [skip ci]"
+            git push
+          fi
+
+      - name: Publish Bringup Checklist to Job Summary
+        run: |
+          if [ -f "${{ steps.gen.outputs.device_path }}/BRINGUP_CHECKLIST.md" ]; then
+            cat "${{ steps.gen.outputs.device_path }}/BRINGUP_CHECKLIST.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat << 'EOF' >> "$GITHUB_STEP_SUMMARY"
+
+          ---
+          > **Why is no full ROM compiled here?** Full AOSP / LineageOS builds require 250–350 GB of disk space and 32+ GB of RAM, exceeding free GitHub Actions runner limits. Clone your freshly committed `device/<vendor>/<codename>` tree onto your local Linux build machine to extract blobs and compile!
+          EOF
