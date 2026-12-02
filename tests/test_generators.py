@@ -506,6 +506,7 @@ class TestForgeGenerators(unittest.TestCase):
             self.assertIn("TARGET_RECOVERY_PIXEL_FORMAT := ABGR_8888", bc)
             self.assertIn("TW_SUPPORT_INPUT_FF_HAPTICS := true", bc)
             self.assertIn("BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true", bc)
+            self.assertIn("TARGET_COPY_OUT_VENDOR := vendor", bc)
             self.assertIn('AERA_LOAD_VENDOR_MODULES := "goog_touch_interface.ko syna_touch.ko"', bc)
 
             twrp_mk = (dt / "twrp_cheetah.mk").read_text(encoding="utf-8")

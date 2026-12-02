@@ -603,6 +603,8 @@ BOARD_BOOTIMAGE_PARTITION_SIZE := {boot_sz}
 {rec_target_flags}
 {'AB_OTA_UPDATER := true' if dev.is_ab else ''}
 {'BOARD_USES_METADATA_PARTITION := true' if any(k.startswith('metadata') for k in layout.partitions) else ''}
+BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
+TARGET_COPY_OUT_VENDOR := vendor
 TARGET_USERIMAGES_USE_EXT4 := true
 TARGET_USERIMAGES_USE_F2FS := true
 {super_block}
@@ -842,6 +844,8 @@ def patch_recovery_tree(
             patch_lines.append(f"AERA_DEFAULT_BRIGHTNESS := {max(1, disp.max_brightness // 2)}")
         if ordered_names:
             mod_list_str = " ".join(ordered_names)
+            patch_lines.append("BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4")
+            patch_lines.append("TARGET_COPY_OUT_VENDOR := vendor")
             patch_lines.append(f'AERA_LOAD_VENDOR_MODULES := "{mod_list_str}"')
             patch_lines.append("AERA_LOAD_VENDOR_MODULES_EXCLUDE_GKI := true")
     elif flavor == "orangefox":
