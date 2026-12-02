@@ -596,9 +596,10 @@ COMMON_LUNCH_CHOICES := \\
     aera_dev_extras = ""
     if flavor == "aera":
         aera_dev_extras = (
-            "\n# AERA 16.0 runtime requirements (libandroidfw -> libincfs.so, logd -> task_profiles.json)\n"
+            "\n# AERA 16.0 runtime requirements (libandroidfw -> libincfs.so, wpa_supplicant -> secureclock-V1-ndk, logd -> task_profiles.json)\n"
             "PRODUCT_PACKAGES += \\\n"
-            "    libincfs\n\n"
+            "    libincfs \\\n"
+            "    android.hardware.security.secureclock-V1-ndk\n\n"
             "PRODUCT_COPY_FILES += \\\n"
             "    system/core/libprocessgroup/profiles/task_profiles.json:recovery/root/system/etc/task_profiles.json\n"
         )
@@ -1133,8 +1134,9 @@ on property:sys.usb.controller=dummy_udc.0
                 "BUILD_BROKEN_DUP_RULES := true",
                 "BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true",
                 "BUILD_BROKEN_PLUGIN_VALIDATION := soong-libaosprecovery_defaults soong-libguitwrp_defaults soong-libminuitwrp_defaults soong-vold_defaults",
-                "# Ensure libincfs.so (required by Android 16 libandroidfw.so) is always linked into recovery ramdisk",
+                "# Ensure libincfs.so & secureclock-V1-ndk.so (required by libandroidfw / wpa_supplicant) are always relinked",
                 "AERA_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libincfs.so",
+                "AERA_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.security.secureclock-V1-ndk.so",
                 f"AERA_THEME := {disp.twrp_theme}",
                 "AERA_UI_ADAPTIVE_RESOLUTION := true",
                 "AERA_FRAMERATE := 120",
