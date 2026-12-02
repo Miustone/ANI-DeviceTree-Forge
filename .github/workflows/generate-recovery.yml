@@ -57,6 +57,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   generate-tree:
@@ -209,7 +210,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     steps:
-      - name: Aggressive Runner Disk Cleanup (Free ~40 GB for Android 12-16 Build)
+      - name: Aggressive Runner Disk Cleanup (Free ~45 GB for Android 12-16 Build)
         run: |
           df -h
           sudo rm -rf \
@@ -225,8 +226,15 @@ jobs:
             /usr/local/julia* \
             /usr/share/miniconda \
             /usr/local/lib/node_modules \
-            /opt/az
+            /opt/microsoft \
+            /opt/az \
+            /usr/lib/google-cloud-sdk \
+            /usr/lib/firefox \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli \
+            /usr/local/graalvm
           docker system prune -af 2>/dev/null || true
+          sudo systemctl stop docker.socket docker containerd snapd mysql postgresql apache2 nginx 2>/dev/null || true
           sudo apt-get clean
           df -h
 
@@ -325,9 +333,10 @@ jobs:
 
       - name: Restore ccache for faster C/C++ rebuilds
         if: inputs.use_ccache == true
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
-          path: ~/.ccache
+          path: ${{ steps.sync.outputs.src_dir }}/out/ccache
           key: ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-${{ github.run_id }}
           restore-keys: |
             ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-
@@ -353,16 +362,25 @@ jobs:
           [ "$TARGET_OVERRIDE" != "auto" ] && TARGET="$TARGET_OVERRIDE"
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
 
+          # Keep Soong's Go heap bounded on 16 GB GitHub runners
+          export GOGC=40
+          export GOMEMLIMIT=11GiB
+
           if [ "$ENABLE_CCACHE" = "true" ]; then
-            mkdir -p "$HOME/.ccache"
+            export CCACHE_DIR="$SRC_DIR/out/ccache"
+            mkdir -p "$CCACHE_DIR"
             export USE_CCACHE=1
             export CCACHE_EXEC=/usr/bin/ccache
-            export CCACHE_DIR="$HOME/.ccache"
+            export CCACHE_MAXSIZE=3G
             export CCACHE_COMPRESS=1
             export CCACHE_COMPRESSLEVEL=6
-            ccache -M 4G
+            export CCACHE_NOHASHDIR=1
+            export CCACHE_COMPILERCHECK=content
+            export CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros
+            export CCACHE_BASEDIR="$(readlink -f "$SRC_DIR")"
+            ccache -M 3G
             ccache -z
-            echo "[forge] ccache enabled (max 4G, Zstd compression)."
+            echo "[forge] Soong-safe ccache enabled at $CCACHE_DIR (max 3G, Zstd compression)."
           fi
 
           set +e
@@ -450,8 +468,25 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: ~/.ccache
+          path: ${{ steps.sync.outputs.src_dir }}/out/ccache
           key: ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-${{ github.run_id }}
+
+      - name: Prune stale ccache entries (stay within 10 GB repo cache budget)
+        if: always() && inputs.use_ccache == true && steps.sync.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PREFIX: ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-
+        run: |
+          curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches?key=$CACHE_PREFIX&per_page=100" \
+            | python3 -c 'import sys, json; [print(c["id"], c["key"]) for c in sorted(json.load(sys.stdin).get("actions_caches", []), key=lambda c: c["last_accessed_at"], reverse=True)[1:]]' \
+            | while read -r cid ckey; do
+                echo "[forge] Pruning stale cache: $ckey ($cid)"
+                curl -s -o /dev/null -X DELETE \
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches/$cid"
+              done || true
 
       - name: Upload Built Recovery Artifacts
         uses: actions/upload-artifact@v4
