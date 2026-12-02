@@ -489,6 +489,8 @@ class TestForgeGenerators(unittest.TestCase):
 
             dt = out_repo / "device" / "google" / "cheetah"
             self.assertTrue((dt / "aera_cheetah.mk").is_file())
+            self.assertTrue((dt / "Android.bp").is_file())
+            self.assertFalse((dt / "Android.mk").exists())
             aera_mk = (dt / "aera_cheetah.mk").read_text(encoding="utf-8")
             self.assertIn("AERA_MAINTAINER := Miustone", aera_mk)
             self.assertIn("AERA_VENDOR_BOOT_RECOVERY := 1", aera_mk)

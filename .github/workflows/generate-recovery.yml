@@ -156,9 +156,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: recovery-device-tree-${{ steps.gen.outputs.codename }}
-          path: |
-            ${{ steps.gen.outputs.device_path }}
-            /tmp/forge-dump/build_meta.json
+          path: ${{ steps.gen.outputs.device_path }}
+
+      - name: Upload build metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-build-meta-${{ steps.gen.outputs.codename }}
+          path: /tmp/forge-dump/build_meta.json
+          retention-days: 1
 
       - name: Upload stock vendor_boot artifact for safe fragment patching
         if: steps.gen.outputs.build_target == 'vendorboot'
@@ -296,6 +301,14 @@ jobs:
         with:
           name: recovery-device-tree-${{ needs.generate-tree.outputs.codename }}
           path: ${{ steps.sync.outputs.src_dir }}/${{ needs.generate-tree.outputs.device_path }}
+
+      - name: Verify injected device tree layout
+        run: |
+          DT="${{ steps.sync.outputs.src_dir }}/${{ needs.generate-tree.outputs.device_path }}"
+          echo "[forge] Injected device tree at: $DT"
+          ls -la "$DT"
+          test -f "$DT/BoardConfig.mk"
+          test -f "$DT/AndroidProducts.mk"
 
       - name: Download stock vendor_boot.img for safe fragment repacking (if available)
         if: needs.generate-tree.outputs.build_target == 'vendorboot'

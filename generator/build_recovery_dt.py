@@ -418,15 +418,20 @@ def generate_fallback_skeleton(
     if vboot_hdr and vboot_hdr.bootconfig_bytes:
         (prebuilt_dir / "bootconfig").write_bytes(vboot_hdr.bootconfig_bytes)
 
-    (dt_dir / "Android.mk").write_text(
-        f"""LOCAL_PATH := $(call my-dir)
+    # Android 16+ Soong denylists Android.mk under device/google/, device/generic/, device/common/
+    use_bp_only = flavor == "aera" or dev.vendor in ("google", "generic", "common", "sample")
+    if use_bp_only:
+        (dt_dir / "Android.bp").write_text("soong_namespace {\n}\n", encoding="utf-8")
+    else:
+        (dt_dir / "Android.mk").write_text(
+            f"""LOCAL_PATH := $(call my-dir)
 
 ifeq ($(TARGET_DEVICE),{dev.codename})
 include $(call all-subdir-makefiles,$(LOCAL_PATH))
 endif
 """,
-        encoding="utf-8",
-    )
+            encoding="utf-8",
+        )
 
     (dt_dir / "AndroidProducts.mk").write_text(
         f"""PRODUCT_MAKEFILES := \\
@@ -740,6 +745,14 @@ def patch_recovery_tree(
 
     # Flavor-specific configuration
     if flavor == "aera":
+        # Android 16 Soong denylists Android.mk under device/google/ (and other AOSP paths)
+        if dev.vendor in ("google", "generic", "common", "sample"):
+            amk = dt_dir / "Android.mk"
+            if amk.is_file():
+                amk.unlink()
+            if not (dt_dir / "Android.bp").is_file():
+                (dt_dir / "Android.bp").write_text("soong_namespace {\n}\n", encoding="utf-8")
+
         status_h = 165 if disp.height >= 3000 else 120
         aera_mk_lines = [
             f"# Auto-generated AERA Recovery configuration by ANI-DeviceTree-Forge",
