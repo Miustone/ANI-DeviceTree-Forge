@@ -983,6 +983,18 @@ def patch_recovery_tree(
         rec_root = dt_dir / "recovery" / "root"
         rec_root.mkdir(parents=True, exist_ok=True)
 
+        # Emit minimal base VINTF device & framework manifests so servicemanager loads
+        # /vendor/etc/vintf/manifest/*.xml fragments (required by AOSP 16 AIDL wpa_supplicant & HALs!)
+        for vintf_sub, mtype in (("vendor/etc/vintf", "device"), ("system/etc/vintf", "framework")):
+            vintf_dir = rec_root / vintf_sub
+            vintf_dir.mkdir(parents=True, exist_ok=True)
+            vintf_xml = vintf_dir / "manifest.xml"
+            if not vintf_xml.is_file():
+                vintf_xml.write_text(
+                    f'<manifest version="9.0" type="{mtype}">\n</manifest>\n',
+                    encoding="utf-8",
+                )
+
         # Emit clean AOSP 16-compatible wpa_supplicant.conf (filtering vendor-only Android 17+ keys like rsn_overriding)
         wifi_etc_dst = rec_root / "vendor" / "etc" / "wifi"
         wifi_etc_dst.mkdir(parents=True, exist_ok=True)
