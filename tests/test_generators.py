@@ -444,6 +444,7 @@ class TestForgeGenerators(unittest.TestCase):
                 "[ro.product.cpu.abilist64]: [arm64-v8a]\n"
                 "[ro.product.cpu.abilist32]: []\n"
                 "[ro.board.platform]: [gs201]\n"
+                "[sys.usb.controller]: [11210000.dwc3]\n"
                 "[ro.build.fingerprint]: [google/cheetah/cheetah:17/CP3A/16269273:user/release-keys]\n"
             )
             display = (
@@ -494,10 +495,16 @@ class TestForgeGenerators(unittest.TestCase):
             aera_mk = (dt / "aera_cheetah.mk").read_text(encoding="utf-8")
             self.assertIn("AERA_MAINTAINER := Miustone", aera_mk)
             self.assertIn("AERA_VENDOR_BOOT_RECOVERY := 1", aera_mk)
-            self.assertIn("AERA_SCREEN_W := 1440", aera_mk)
-            self.assertIn("AERA_SCREEN_H := 3120", aera_mk)
-            self.assertIn("AERA_STATUS_H := 165", aera_mk)
+            self.assertNotIn("AERA_SCREEN_W :=", aera_mk)
+            self.assertIn("AERA_SCREEN_H := 2340", aera_mk)
+            self.assertIn("AERA_STATUS_H := 141", aera_mk)
             self.assertIn("AERA_USE_AIDL_BOOT_CONTROL := 1", aera_mk)
+            self.assertTrue((dt / "recovery" / "root" / "init.recovery.usb.rc").is_file())
+            usb_rc = (dt / "recovery" / "root" / "init.recovery.usb.rc").read_text(encoding="utf-8")
+            self.assertIn("11210000.dwc3", usb_rc)
+            dev_mk = (dt / "device.mk").read_text(encoding="utf-8")
+            self.assertIn("libincfs", dev_mk)
+            self.assertIn("task_profiles.json", dev_mk)
 
             bc = (dt / "BoardConfig.mk").read_text(encoding="utf-8")
             self.assertIn("BOARD_KERNEL_PAGESIZE := 2048", bc)

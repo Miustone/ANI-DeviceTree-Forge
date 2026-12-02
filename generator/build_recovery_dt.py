@@ -469,6 +469,16 @@ COMMON_LUNCH_CHOICES := \\
             "    otapreopt_script"
         )
 
+    aera_dev_extras = ""
+    if flavor == "aera":
+        aera_dev_extras = (
+            "\n# AERA 16.0 runtime requirements (libandroidfw -> libincfs.so, logd -> task_profiles.json)\n"
+            "PRODUCT_PACKAGES += \\\n"
+            "    libincfs\n\n"
+            "PRODUCT_COPY_FILES += \\\n"
+            "    system/core/libprocessgroup/profiles/task_profiles.json:recovery/root/system/etc/task_profiles.json\n"
+        )
+
     (dt_dir / "device.mk").write_text(
         f"""LOCAL_PATH := device/{dev.vendor}/{dev.codename}
 
@@ -484,7 +494,7 @@ PRODUCT_SHIPPING_API_LEVEL := {dev.first_api_level}
 PRODUCT_PACKAGES += \\
     android.hardware.fastboot@1.1-impl-mock \\
     fastbootd
-""",
+{aera_dev_extras}""",
         encoding="utf-8",
     )
 
@@ -628,6 +638,7 @@ def patch_recovery_tree(
     flavor: str,
     maintainer: str,
     build_target: str,
+    props: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, List[str]]:
     """
     Apply ANI-DeviceTree-Forge patches to the generated recovery device tree:
@@ -655,9 +666,12 @@ def patch_recovery_tree(
     ordered_names: List[str] = []
 
     if ko_src_dir.is_dir():
+        ko_skip_re = re.compile(r"^(usbnet|usbserial|ppp_generic|pppox|l2tp_|slhc|mii)\b", re.IGNORECASE)
         ko_files = sorted(
             p for p in ko_src_dir.iterdir()
-            if p.is_file() and re.search(r"\.ko(\.[a-z0-9]+)*$", p.name)
+            if p.is_file()
+            and re.search(r"\.ko(\.[a-z0-9]+)*$", p.name)
+            and not ko_skip_re.search(p.name)
         )
         if ko_files:
             mod_dst.mkdir(parents=True, exist_ok=True)
@@ -755,14 +769,18 @@ def patch_recovery_tree(
             if not (dt_dir / "Android.bp").is_file():
                 (dt_dir / "Android.bp").write_text("soong_namespace {\n}\n", encoding="utf-8")
 
-        status_h = 165 if disp.height >= 3000 else 120
+        # AERA UI uses a 1080-wide reference space scaled by 4/3 to its native 1440-wide canvas.
+        # Setting AERA_SCREEN_W to physical 1440 would upscale the canvas to 1920x4160 (tiny + slow!).
+        # Leaving AERA_SCREEN_W unset and computing AERA_SCREEN_H in 1080-wide units gives a crisp 1:1 native UI.
+        ref_h = round(disp.height * 1080 / disp.width) if disp.width > 0 else 2340
+        status_h = 141 if disp.height >= 3000 else 120
         aera_mk_lines = [
             f"# Auto-generated AERA Recovery configuration by ANI-DeviceTree-Forge",
             f"# Device: {dev.brand} {dev.model} ({dev.vendor}/{dev.codename})",
             "",
             f"AERA_MAINTAINER := {maintainer}",
-            f"AERA_SCREEN_W := {disp.width}",
-            f"AERA_SCREEN_H := {disp.height}",
+            f"# 1080-wide reference height ({disp.width}x{disp.height} physical -> 1080x{ref_h} -> 1:1 native AERA canvas)",
+            f"AERA_SCREEN_H := {ref_h}",
             f"AERA_STATUS_H := {status_h}",
             "AERA_HIDE_NOTCH := 1",
             "AERA_STATUS_INDENT_LEFT := 48",
@@ -797,6 +815,122 @@ def patch_recovery_tree(
             encoding="utf-8",
         )
 
+        # Generate ConfigFS init.recovery.usb.rc when sys.usb.controller is known from live device props
+        usb_ctrl = ""
+        if props:
+            usb_ctrl = (
+                props.get("sys.usb.controller")
+                or props.get("ro.boot.usbcontroller")
+                or ""
+            ).strip()
+        if usb_ctrl:
+            rec_root = dt_dir / "recovery" / "root"
+            rec_root.mkdir(parents=True, exist_ok=True)
+            (rec_root / "init.recovery.usb.rc").write_text(
+                f"""# Auto-generated ConfigFS USB ADB/MTP/Fastbootd setup by ANI-DeviceTree-Forge
+# Detected UDC controller: {usb_ctrl}
+
+on early-init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller {usb_ctrl}
+
+on fs
+    mkdir /config 0770 root root
+    mount configfs none /config
+    mkdir /config/usb_gadget/g1 0770 shell shell
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/bcdUSB 0x0200
+    write /config/usb_gadget/g1/os_desc/use 1
+    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
+    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
+    mkdir /config/usb_gadget/g1/strings/0x409 0770 shell shell
+    write /config/usb_gadget/g1/strings/0x409/serialnumber ${{ro.serialno}}
+    write /config/usb_gadget/g1/strings/0x409/manufacturer ${{ro.product.manufacturer}}
+    write /config/usb_gadget/g1/strings/0x409/product ${{ro.product.model}}
+    mkdir /config/usb_gadget/g1/configs/b.1 0770 shell shell
+    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
+    write /config/usb_gadget/g1/configs/b.1/MaxPower 0x384
+    symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
+    mkdir /config/usb_gadget/g1/functions/ffs.adb 0770 root root
+    mkdir /config/usb_gadget/g1/functions/ffs.mtp 0770 root root
+    mkdir /config/usb_gadget/g1/functions/ffs.fastboot 0770 root root
+    mkdir /dev/usb-ffs 0775 shell system
+    mkdir /dev/usb-ffs/adb 0770 shell system
+    mkdir /dev/usb-ffs/mtp 0770 shell system
+    mkdir /dev/usb-ffs/fastboot 0770 shell system
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1
+    mount functionfs mtp /dev/usb-ffs/mtp uid=1024,gid=1024,rmode=0770,fmode=0660,no_disconnect=1
+    mount functionfs fastboot /dev/usb-ffs/fastboot uid=1000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1
+    setprop sys.usb.mtp.device_type 3
+    setprop sys.usb.mtp.batchcancel 1
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller {usb_ctrl}
+
+on boot
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller {usb_ctrl}
+    setprop sys.usb.config adb
+
+on property:sys.usb.config=none && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/UDC "none"
+    setprop sys.usb.ffs.ready 0
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    setprop sys.usb.state ${{sys.usb.config}}
+
+on property:init.svc.adbd=stopped
+    setprop sys.usb.ffs.ready 0
+
+on property:sys.usb.config=adb && property:sys.usb.configfs=1
+    start adbd
+
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/idProduct 0x4EE7
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
+    setprop sys.usb.state ${{sys.usb.config}}
+
+on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+    start adbd
+
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/idProduct 0x4EE2
+    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
+    setprop sys.usb.state ${{sys.usb.config}}
+
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=sideload && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/idProduct 0x4EE7
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
+    setprop sys.usb.state ${{sys.usb.config}}
+
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/idProduct 0xD00D
+    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
+    setprop sys.usb.state ${{sys.usb.config}}
+""",
+                encoding="utf-8",
+            )
+
         patch_lines.extend(
             [
                 "",
@@ -806,6 +940,8 @@ def patch_recovery_tree(
                 "BUILD_BROKEN_DUP_RULES := true",
                 "BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true",
                 "BUILD_BROKEN_PLUGIN_VALIDATION := soong-libaosprecovery_defaults soong-libguitwrp_defaults soong-libminuitwrp_defaults soong-vold_defaults",
+                "# Ensure libincfs.so (required by Android 16 libandroidfw.so) is always linked into recovery ramdisk",
+                "AERA_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libincfs.so",
                 f"AERA_THEME := {disp.twrp_theme}",
                 "AERA_UI_ADAPTIVE_RESOLUTION := true",
                 "AERA_FRAMERATE := 120",
@@ -1056,6 +1192,7 @@ def main() -> None:
             flavor=args.recovery_flavor,
             maintainer=args.maintainer,
             build_target=build_target,
+            props=props,
         )
 
         makefile_name = detect_makefile_name(dt_dir, dev, args.recovery_flavor)
