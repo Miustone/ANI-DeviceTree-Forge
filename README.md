@@ -17,7 +17,7 @@
 
 1. **Flash ONE read-only `ANI-DT-Forge.zip` directly on your rooted phone** in **Magisk, KernelSU, or APatch** (`BOOTMODE=1` — **full 60–120Hz Material 3 Touch GUI + Stereo Speaker Audio** right inside Android 10–17+ via `ANI V26.12-RC4`, with automatic Volume Key fallback on Android <10) — or in any **Custom Recovery** (`BOOTMODE=0` 60–120Hz Touch GUI).
 2. **Choose your target mode** right on the device:
-   - **Mode 1 — Recovery Device Tree & Cloud Auto-Build (TWRP / OrangeFox / PBRP)** (~40–120 MB dump)
+   - **Mode 1 — Recovery Device Tree & Cloud Auto-Build (TWRP / OrangeFox / PBRP / AERA Recovery)** (~40–120 MB dump)
    - **Mode 2 — Custom ROM Bringup Skeleton (AOSP / LineageOS)** (~15–50 MB metadata dump — *no 8 GB full partition dump!*)
    - **Mode 3 — Dual Dump** (collect both in one run)
 3. **Fork this repository & trigger GitHub Actions** with your compact dump ZIP (committed to `dumps/` or passed as a direct download URL). GitHub Actions generates and commits `device/<vendor>/<codename>` directly to your fork — and in Mode 1, compiles a flashable/bootable recovery image as a GitHub Release.
@@ -35,7 +35,7 @@ flowchart LR
     B -.->|"Optional PC-only toggle\n(NEVER upload to GitHub!)"| E["local_blobs_<codename>.tar"]
 
     C -->|"GitHub Actions Fork\ngenerate-recovery.yml"| F["build_recovery_dt.py\ntwrpdtgen + live fstab\n+ topological .ko patcher"]
-    F --> G["Commit device/<vendor>/<codename>\n+ Compile TWRP / OrangeFox / PBRP\n-> GitHub Release (.img / .zip)"]
+    F --> G["Commit device/<vendor>/<codename>\n+ Compile TWRP / OrangeFox / PBRP / AERA\n-> GitHub Release (.img / .zip)"]
 
     D -->|"GitHub Actions Fork\ngenerate-rom-tree.yml"| H["build_rom_dt.py\nVINTF HALs + BoardConfig\n+ proprietary-files.txt"]
     H --> I["Commit device/<vendor>/<codename>\n+ BRINGUP_CHECKLIST.md\n(Clone to Local Linux Build PC)"]
@@ -45,7 +45,7 @@ flowchart LR
 
 ## The Two Modes in Detail
 
-### Mode 1: Recovery Device Tree & Auto-Build (TWRP / OrangeFox / PBRP)
+### Mode 1: Recovery Device Tree & Auto-Build (TWRP / OrangeFox / PBRP / AERA)
 
 * **On-Device Collection (`ani-dumper/scripts/dump_recovery.sh`):**
   * Automatically probes A/B vs. A-only, active slot (`_a`/`_b`), Virtual A/B, Dynamic Partitions (`super`), and recovery layout (`recovery`, `vendor_boot`, or `boot`-as-recovery).
@@ -57,7 +57,7 @@ flowchart LR
   * Runs `twrpdtgen` (with a built-in fallback skeleton generator for newer Android 15/16+ `vendor_boot` v4 images).
   * **Live `fstab` Patcher:** Translates real live `/vendor/etc/fstab.*` into `recovery/root/system/etc/recovery.fstab` and `twrp.flags` (including USB-OTG & MicroSD mounts, stripping AVB flags that block mounting, and preserving stock FBE flags as comments).
   * **Topological GKI `.ko` Injector:** Copies `.ko` modules into `recovery/root/vendor/lib/modules/`, generates a dependency-ordered `modules.load.recovery` + `init.recovery.forge_modules.rc`, and wires `TW_LOAD_VENDOR_MODULES`.
-  * Commits `device/<vendor>/<codename>` into your fork and compiles **TWRP**, **OrangeFox**, or **PBRP** on a cleaned Ubuntu 22.04 GitHub Runner with 12 GB swap, publishing the built `.img`/`.zip` as a GitHub Release.
+  * Commits `device/<vendor>/<codename>` into your fork and compiles **TWRP**, **OrangeFox**, **PBRP**, or **AERA Recovery (`aera-16.0` / Android 16 `bp2a`)** on a cleaned Ubuntu 22.04 GitHub Runner with 12 GB swap, publishing the built `.img`/`.zip` (plus a safe stock-patched `vendor_boot_<flavor>_stock_patched.img` for `vendor_boot` v4 devices!) as a GitHub Release.
 * **Realistic First-Boot Goal:** **Boot + Touch + ADB + OTG/SD + Flashing.** Full Android 13–16+ FBE `/data` decryption depends on device-specific Keymint/Gatekeeper vendor HAL blobs and is intentionally documented as an optional manual post-bringup step.
 
 ### Mode 2: Custom ROM Bringup-Tree (AOSP / LineageOS)
@@ -85,7 +85,7 @@ flowchart LR
 
 ### Step 1 — Dump Your Device
 1. Download the latest **`ANI-DT-Forge.zip`** from the **Releases** tab (or fork this repo and run the `Build ANI-DT-Forge Dumper ZIP` workflow).
-2. Flash `ANI-DT-Forge.zip` in **Magisk, KernelSU, or APatch** (navigate the wizard using **Volume Up / Volume Down**) or in any **Custom Recovery** (Touch GUI).
+2. Flash `ANI-DT-Forge.zip` directly inside **Magisk, KernelSU, or APatch** (full 60–120Hz Material 3 Touch GUI + Stereo Audio on Android 10–17+, automatic Volume Key fallback on Android <10) or in any **Custom Recovery** (Touch GUI).
 3. Copy the generated archive from `/sdcard/ANI-DT-Forge/` to your PC:
    - Mode 1: `recovery_dump_<codename>.zip`
    - Mode 2: `rom_dump_<codename>.zip`
@@ -96,7 +96,7 @@ flowchart LR
    - Uploading a direct download link (`dump_url`) when triggering the workflow, **OR**
    - Committing the compact dump (<100 MB) into `dumps/` in your fork and setting `dump_source`.
 3. Open **Actions** in your fork:
-   - Run **`Generate Recovery Tree & Build (Mode 1)`** (pick `twrp`, `orangefox`, or `pbrp`; tip: set `generate_tree_only: true` if you want to inspect the committed tree before compiling).
+   - Run **`Generate Recovery Tree & Build (Mode 1)`** (pick `twrp`, `orangefox`, `pbrp`, or **`aera`**; tip: set `generate_tree_only: true` if you want to inspect the committed tree before compiling).
    - Or run **`Generate Custom ROM Bringup Tree (Mode 2)`** (pick `lineage` or `aosp` and target branch).
 
 ---

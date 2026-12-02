@@ -1,5 +1,13 @@
 # Changelog — ANI-DeviceTree-Forge
 
+## v1.2.0 — 2026-12-02
+- **Native AERA Recovery (`aera-16.0` / Android 16 `bp2a`) Support (4th Official Flavor):**
+  - Added `aera` as a first-class flavor in `generator/build_recovery_dt.py` and `.github/workflows/generate-recovery.yml` (generates `aera_<codename>.mk`, `BUILD_BROKEN_PLUGIN_VALIDATION`, `AERA_UI_ADAPTIVE_RESOLUTION`, `AERA_FRAMERATE`, `AERA_VENDOR_BOOT_RECOVERY`, `AERA_LOAD_VENDOR_MODULES`, and builds via `AERA-Recovery/android_manifest`).
+- **Google Pixel / Tensor Split `vendor_boot` v4 + `vendor_kernel_boot` Support:**
+  - Pure-Python `VNDRBOOT` v3/v4 binary header parser extracts exact `PAGESIZE`, `cmdline`, `header_version`, `bootconfig`, and `dtb` automatically.
+  - CI automatically produces a safe stock-patched `vendor_boot_<flavor>_stock_patched.img` (replacing ONLY `vendor_ramdisk/recovery.cpio` so normal Android boot stays 100% untouched!).
+  - Expanded smart GKI `.ko` dumper filter for Tensor/Exynos touch, display & Cirrus `cs40l26` haptics modules while excluding unrelated camera/modem/GPU/audio modules.
+
 ## v1.1.0 — 2026-12-02
 - **Upgraded to AROMA-Next-Installer (`ANI`) `V26.12-RC4` — Native Android Touch GUI & Stereo Speaker Audio in `BOOTMODE=1`:**
   - Flashing `ANI-DT-Forge.zip` directly inside **Magisk, KernelSU, or APatch Manager** on Android 10–17+ now opens the **full 60–120Hz AMOLED Modern Material 3 Touch GUI + Stereo Speaker UI sounds** right over Android (automatic Volume-Key fallback on Android <10 / headless).

@@ -1,16 +1,17 @@
 ###
 # ANI-DeviceTree-Forge — Dual-Mode On-Device Dumper Wizard
-# Powered by AROMA-Next-Installer (ANI)
+# Powered by AROMA-Next-Installer (ANI) V26.12-RC4
 #
 # Single configuration supporting:
 #   - Custom Recovery (BOOTMODE=0): 60-120Hz Material 3 Touch GUI (+ ANF)
-#   - Magisk / KernelSU / APatch (BOOTMODE=1): Native C Volume Key Selector
+#   - Magisk / KernelSU / APatch (BOOTMODE=1): Full 60-120Hz Material 3 Touch GUI + Stereo Audio
+#     (with automatic Volume Key fallback on Android <10 / headless)
 ###
 
 ini_set("rom_name",    "ANI-DeviceTree-Forge");
-ini_set("rom_version", "1.0.0");
+ini_set("rom_version", "1.2.0");
 ini_set("rom_author",  "Miustone");
-ini_set("rom_device",  "Universal Android 10-16+");
+ini_set("rom_device",  "Universal Android 10-17+");
 ini_set("rom_date",    "2026");
 
 anisplash(
@@ -76,7 +77,7 @@ if is_volkey() == "1" then
         "@customize",
         "mode.prop",
         "Recovery Device Tree Dump (~40-120 MB)",
-            "Dumps boot/recovery/vendor_boot, live fstab & GKI touch .ko modules for TWRP/OrangeFox/PBRP",
+            "Dumps boot/recovery/vendor_boot, live fstab & GKI touch .ko modules for TWRP/OrangeFox/PBRP/AERA",
             "@install",
         "Custom ROM Bringup Dump (~15-50 MB)",
             "Collects props, VINTF, lshal, init.rc, SELinux & proprietary-files scan for AOSP/LineageOS",
@@ -92,7 +93,7 @@ else
         "@customize",
         "mode.prop",
         "Recovery Device Tree Dump (~40-120 MB)",
-            "Dumps boot/recovery/vendor_boot, live fstab & GKI touch .ko modules for TWRP/OrangeFox/PBRP",
+            "Dumps boot/recovery/vendor_boot, live fstab & GKI touch .ko modules for TWRP/OrangeFox/PBRP/AERA",
             "@install",
         "Custom ROM Bringup Dump (~15-50 MB)",
             "Collects props, VINTF, lshal, init.rc, SELinux & proprietary-files scan for AOSP/LineageOS",
@@ -130,8 +131,8 @@ if getvar("forge_mode") == "1" || getvar("forge_mode") == "3" then
         "partitions",    "Additional Partition Images", "", "group",
           "include_boot","Include boot.img",
                          "Required for recovery-as-boot and GKI vendor_boot pairing", "check.checked",
-          "include_dtbo","Include dtbo & init_boot (if present)",
-                         "Recommended for Android 13-16+ GKI 2.0 devices", "check.checked",
+          "include_dtbo","Include dtbo, init_boot & vendor_kernel_boot",
+                         "Recommended for Android 13-17+ GKI 2.0 & Pixel Tensor devices", "check.checked",
           "include_vbmeta","Include vbmeta header (read-only)",
                          "Captures AVB metadata for reference only", "check"
     );

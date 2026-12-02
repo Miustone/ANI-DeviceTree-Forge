@@ -19,10 +19,12 @@ import argparse
 import json
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -41,6 +43,79 @@ from common import (  # noqa: E402
     resolve_device_identity,
     write_github_output,
 )
+
+
+@dataclass
+class VendorBootHeader:
+    header_version: int = 4
+    page_size: int = 4096
+    kernel_addr: int = 0
+    ramdisk_addr: int = 0
+    tags_addr: int = 0
+    cmdline: str = ""
+    dtb_size: int = 0
+    bootconfig_size: int = 0
+    dtb_bytes: bytes = b""
+    bootconfig_bytes: bytes = b""
+
+
+def _align_up(val: int, page: int) -> int:
+    if page <= 0:
+        return val
+    return ((val + page - 1) // page) * page
+
+
+def parse_vendor_boot_header(img_path: Optional[Path]) -> Optional[VendorBootHeader]:
+    """Pure-Python parser for Android vendor_boot v3/v4 (VNDRBOOT) headers."""
+    if img_path is None or not img_path.is_file():
+        return None
+    try:
+        data = img_path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 2112 or data[:8] != b"VNDRBOOT":
+        return None
+
+    hdr_ver, page_size, kernel_addr, ramdisk_addr, vram_size = struct.unpack_from("<5I", data, 8)
+    cmdline_raw = data[28:2076]
+    cmdline = cmdline_raw.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+    tags_addr, = struct.unpack_from("<I", data, 2076)
+    header_size, dtb_size = struct.unpack_from("<2I", data, 2096)
+
+    vtable_size = 0
+    bootconfig_size = 0
+    if hdr_ver >= 4 and len(data) >= 2128:
+        vtable_size, _vtable_num, _vtable_entsz, bootconfig_size = struct.unpack_from("<4I", data, 2112)
+
+    if page_size not in (2048, 4096, 8192, 16384):
+        page_size = 4096
+    if header_size == 0:
+        header_size = 2128 if hdr_ver >= 4 else 2112
+
+    off_ramdisk = _align_up(header_size, page_size)
+    off_dtb = off_ramdisk + _align_up(vram_size, page_size)
+    dtb_bytes = b""
+    if dtb_size > 0 and off_dtb + dtb_size <= len(data):
+        dtb_bytes = data[off_dtb : off_dtb + dtb_size]
+
+    off_vtable = off_dtb + _align_up(dtb_size, page_size)
+    off_bc = off_vtable + _align_up(vtable_size, page_size)
+    bc_bytes = b""
+    if bootconfig_size > 0 and off_bc + bootconfig_size <= len(data):
+        bc_bytes = data[off_bc : off_bc + bootconfig_size]
+
+    return VendorBootHeader(
+        header_version=hdr_ver,
+        page_size=page_size,
+        kernel_addr=kernel_addr,
+        ramdisk_addr=ramdisk_addr,
+        tags_addr=tags_addr,
+        cmdline=cmdline,
+        dtb_size=dtb_size,
+        bootconfig_size=bootconfig_size,
+        dtb_bytes=dtb_bytes,
+        bootconfig_bytes=bc_bytes,
+    )
 
 
 def detect_primary_image(dump_dir: Path, manifest: Dict, dev: DeviceIdentity) -> Tuple[Optional[Path], str]:
@@ -269,6 +344,10 @@ def sanitize_recovery_fstab(
         flag_lines.append(
             f"/vendor_boot      emmc       {by_name}/vendor_boot{' ' * max(1, 31 - len(by_name))} flags=display=\"Vendor Boot\";backup=1;flashimg=1{slot_flag}"
         )
+    if _has_part("vendor_kernel_boot"):
+        flag_lines.append(
+            f"/vendor_kernel_boot emmc     {by_name}/vendor_kernel_boot{' ' * max(1, 24 - len(by_name))} flags=display=\"Vendor Kernel Boot\";backup=1;flashimg=1{slot_flag}"
+        )
     if _has_part("recovery"):
         flag_lines.append(
             f"/recovery         emmc       {by_name}/recovery{' ' * max(1, 34 - len(by_name))} flags=display=\"Recovery\";backup=1;flashimg=1{slot_flag}"
@@ -309,10 +388,14 @@ def generate_fallback_skeleton(
     layout: PartitionLayout,
     build_target: str,
     dump_dir: Path,
+    flavor: str = "twrp",
+    vboot_hdr: Optional[VendorBootHeader] = None,
+    vkb_hdr: Optional[VendorBootHeader] = None,
 ) -> None:
-    """Create a complete TWRP-compatible device tree skeleton when twrpdtgen is skipped or fails."""
+    """Create a complete TWRP/AERA-compatible device tree skeleton when twrpdtgen is skipped or fails."""
     dt_dir.mkdir(parents=True, exist_ok=True)
     is_64 = "64" in dev.arch
+    is_64_only = is_64 and len(dev.abi32) == 0
     arch = "arm64" if is_64 else "arm"
 
     # Copy any dumped prebuilt images into prebuilt/
@@ -322,6 +405,18 @@ def generate_fallback_skeleton(
         src_img = dump_dir / "images" / img_name
         if src_img.is_file():
             shutil.copy2(src_img, prebuilt_dir / img_name)
+
+    # Extract DTB / bootconfig from parsed vendor_boot (or vendor_kernel_boot) headers if available
+    has_vboot_dtb = False
+    if vboot_hdr and vboot_hdr.dtb_bytes:
+        (prebuilt_dir / "dtb.img").write_bytes(vboot_hdr.dtb_bytes)
+        has_vboot_dtb = True
+    elif vkb_hdr and vkb_hdr.dtb_bytes and not (prebuilt_dir / "dtb.img").is_file():
+        # Store vendor_kernel_boot DTB for reference; vendor_boot itself has DTB_SZ=0
+        (prebuilt_dir / "vendor_kernel_dtb.img").write_bytes(vkb_hdr.dtb_bytes)
+
+    if vboot_hdr and vboot_hdr.bootconfig_bytes:
+        (prebuilt_dir / "bootconfig").write_bytes(vboot_hdr.bootconfig_bytes)
 
     (dt_dir / "Android.mk").write_text(
         f"""LOCAL_PATH := $(call my-dir)
@@ -345,23 +440,31 @@ COMMON_LUNCH_CHOICES := \\
         encoding="utf-8",
     )
 
+    has_vkb = any(k.startswith("vendor_kernel_boot") for k in layout.partitions)
+    has_init_boot = any(k.startswith("init_boot") for k in layout.partitions)
+    ab_parts = ["boot", "dtbo", "product", "system", "system_ext", "vendor", "vendor_boot"]
+    if has_init_boot:
+        ab_parts.append("init_boot")
+    if has_vkb:
+        ab_parts.append("vendor_kernel_boot")
+    if "vendor_dlkm" in layout.logical_partitions:
+        ab_parts.append("vendor_dlkm")
+    if "system_dlkm" in layout.logical_partitions:
+        ab_parts.append("system_dlkm")
+    ab_parts_str = " \\\n    ".join(ab_parts)
+
     (dt_dir / "device.mk").write_text(
         f"""LOCAL_PATH := device/{dev.vendor}/{dev.codename}
 
 # Dynamic Partitions & Shipping API Level
 PRODUCT_SHIPPING_API_LEVEL := {dev.first_api_level}
 {'PRODUCT_USE_DYNAMIC_PARTITIONS := true' if layout.dynamic_partitions else '# Non-dynamic partitions'}
+{'PRODUCT_BUILD_VENDOR_BOOT_IMAGE := true' if build_target == 'vendorboot' else ''}
 
 # A/B & Virtual A/B Support
-{'''AB_OTA_UPDATER := true
+{f'''AB_OTA_UPDATER := true
 AB_OTA_PARTITIONS += \\
-    boot \\
-    dtbo \\
-    product \\
-    system \\
-    system_ext \\
-    vendor \\
-    vendor_boot
+    {ab_parts_str}
 
 PRODUCT_PACKAGES += \\
     update_engine_sideload \\
@@ -376,11 +479,23 @@ PRODUCT_PACKAGES += \\
         encoding="utf-8",
     )
 
+    base_arch_mk = "core_64_bit_only.mk" if is_64_only else ("core_64_bit.mk" if is_64 else "full_base_telephony.mk")
+    extra_inherits = ""
+    if flavor == "aera":
+        extra_inherits = (
+            "$(call inherit-product, $(SRC_TARGET_DIR)/product/virtual_ab_ota/compression.mk)\n"
+            "$(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)\n"
+        )
+
+    fp_block = ""
+    if dev.fingerprint:
+        fp_block = f"\nBUILD_FINGERPRINT := {dev.fingerprint}\n"
+
     (dt_dir / f"twrp_{dev.codename}.mk").write_text(
         f"""# Inherit from common AOSP/TWRP configuration
-$(call inherit-product, $(SRC_TARGET_DIR)/product/{'core_64_bit.mk' if is_64 else 'full_base_telephony.mk'})
 $(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
-$(call inherit-product, vendor/twrp/config/common.mk)
+$(call inherit-product, $(SRC_TARGET_DIR)/product/{base_arch_mk})
+{extra_inherits}$(call inherit-product, vendor/twrp/config/common.mk)
 $(call inherit-product, device/{dev.vendor}/{dev.codename}/device.mk)
 
 PRODUCT_DEVICE := {dev.codename}
@@ -388,13 +503,17 @@ PRODUCT_NAME := twrp_{dev.codename}
 PRODUCT_BRAND := {dev.brand}
 PRODUCT_MODEL := {dev.model}
 PRODUCT_MANUFACTURER := {dev.vendor}
-""",
+{fp_block}""",
         encoding="utf-8",
     )
 
     boot_sz = layout.partitions.get(f"boot{dev.slot_suffix}", layout.partitions.get("boot", 67108864))
     rec_sz = layout.partitions.get(f"recovery{dev.slot_suffix}", layout.partitions.get("recovery", 100663296))
-    vboot_sz = layout.partitions.get(f"vendor_boot{dev.slot_suffix}", layout.partitions.get("vendor_boot", 100663296))
+    vboot_sz = layout.partitions.get(f"vendor_boot{dev.slot_suffix}", layout.partitions.get("vendor_boot", 67108864))
+
+    pagesize = vboot_hdr.page_size if vboot_hdr else 4096
+    hdr_ver = vboot_hdr.header_version if vboot_hdr else (4 if dev.is_gki else 3)
+    flash_blk = pagesize * 64
 
     rec_target_flags = ""
     if build_target == "boot":
@@ -402,11 +521,24 @@ PRODUCT_MANUFACTURER := {dev.vendor}
     elif build_target == "vendorboot":
         rec_target_flags = (
             "BOARD_USES_RECOVERY_AS_BOOT := true\n"
+            "BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true\n"
             "BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true\n"
             f"BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := {vboot_sz}"
         )
     else:
         rec_target_flags = f"BOARD_RECOVERYIMAGE_PARTITION_SIZE := {rec_sz}"
+
+    dtb_block = ""
+    if has_vboot_dtb:
+        dtb_block = (
+            "TARGET_PREBUILT_DTB := $(DEVICE_PATH)/prebuilt/dtb.img\n"
+            "BOARD_MKBOOTIMG_ARGS += --dtb $(TARGET_PREBUILT_DTB)\n"
+        )
+
+    cmdline_block = ""
+    if vboot_hdr and vboot_hdr.cmdline:
+        safe_cmd = vboot_hdr.cmdline.replace('"', '\\"')
+        cmdline_block = f"BOARD_KERNEL_CMDLINE := {safe_cmd}\n"
 
     super_block = ""
     if layout.dynamic_partitions and layout.super_size > 0:
@@ -419,32 +551,42 @@ BOARD_{gname}_SIZE := {layout.super_group_size}
 BOARD_{gname}_PARTITION_LIST := {lp_list}
 """
 
+    second_arch_block = ""
+    if is_64 and not is_64_only:
+        second_arch_block = """TARGET_2ND_ARCH := arm
+TARGET_2ND_ARCH_VARIANT := armv8-a
+TARGET_2ND_CPU_ABI := armeabi-v7a
+TARGET_2ND_CPU_ABI2 := armeabi
+TARGET_2ND_CPU_VARIANT := generic"""
+
     (dt_dir / "BoardConfig.mk").write_text(
         f"""DEVICE_PATH := device/{dev.vendor}/{dev.codename}
+
+# Minimal manifest compatibility
+ALLOW_MISSING_DEPENDENCIES := true
+BUILD_BROKEN_DUP_RULES := true
+BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
 
 # Architecture
 TARGET_ARCH := {arch}
 TARGET_ARCH_VARIANT := {'armv8-a' if is_64 else 'armv7-a-neon'}
 TARGET_CPU_ABI := {'arm64-v8a' if is_64 else 'armeabi-v7a'}
 TARGET_CPU_VARIANT := generic
-{'''TARGET_2ND_ARCH := arm
-TARGET_2ND_ARCH_VARIANT := armv8-a
-TARGET_2ND_CPU_ABI := armeabi-v7a
-TARGET_2ND_CPU_ABI2 := armeabi
-TARGET_2ND_CPU_VARIANT := generic''' if is_64 else ''}
+{second_arch_block}
 
 # Platform & Bootloader
 TARGET_BOARD_PLATFORM := {dev.platform}
 TARGET_BOOTLOADER_BOARD_NAME := {dev.bootloader_board}
+TARGET_NO_BOOTLOADER := true
 
-# Kernel (prebuilt placeholder — replace with extracted Image/dtb from stock boot.img)
-BOARD_KERNEL_PAGESIZE := 4096
-BOARD_BOOT_HEADER_VERSION := {'4' if dev.is_gki else '3'}
+# Kernel & Boot Image Header
+BOARD_KERNEL_PAGESIZE := {pagesize}
+BOARD_BOOT_HEADER_VERSION := {hdr_ver}
 BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 TARGET_NO_KERNEL := true
-
+{cmdline_block}{dtb_block}
 # Partitions
-BOARD_FLASH_BLOCK_SIZE := 262144
+BOARD_FLASH_BLOCK_SIZE := {flash_blk}
 BOARD_BOOTIMAGE_PARTITION_SIZE := {boot_sz}
 {rec_target_flags}
 {'AB_OTA_UPDATER := true' if dev.is_ab else ''}
@@ -577,8 +719,112 @@ def patch_recovery_tree(
     if dev.virtual_ab:
         patch_lines.append("ENABLE_VIRTUAL_AB := true")
 
+    # Detect FF haptics / Tensor-Exynos pixel format / f2fs /data from dump
+    input_txt = ""
+    input_file = dump_dir / "system_info" / "input_devices.txt"
+    if input_file.is_file():
+        input_txt = input_file.read_text(encoding="utf-8", errors="replace").lower()
+    has_ff_haptics = any(k in input_txt for k in ("cs40l26", "haptic", "vibrator", "qcom-hv-haptics", "aw86"))
+    is_exynos_tensor = any(
+        dev.platform.lower().startswith(p)
+        for p in ("gs101", "gs201", "zuma", "zumapro", "laguna", "exynos", "s5e")
+    )
+    data_is_f2fs = any(e.mnt_point == "/data" and e.fs_type.lower() == "f2fs" for e in fstab_entries)
+
     # Flavor-specific configuration
-    if flavor == "orangefox":
+    if flavor == "aera":
+        status_h = 165 if disp.height >= 3000 else 120
+        aera_mk_lines = [
+            f"# Auto-generated AERA Recovery configuration by ANI-DeviceTree-Forge",
+            f"# Device: {dev.brand} {dev.model} ({dev.vendor}/{dev.codename})",
+            "",
+            f"AERA_MAINTAINER := {maintainer}",
+            f"AERA_SCREEN_W := {disp.width}",
+            f"AERA_SCREEN_H := {disp.height}",
+            f"AERA_STATUS_H := {status_h}",
+            "AERA_HIDE_NOTCH := 1",
+            "AERA_STATUS_INDENT_LEFT := 48",
+            "AERA_STATUS_INDENT_RIGHT := 48",
+            "AERA_UI_ADAPTIVE_RESOLUTION := true",
+            "AERA_FRAMERATE := 120",
+            "AERA_ENABLE_ALL_PARTITION_TOOLS := 1",
+            "AERA_WORKAROUND_BACKUP_BUG := 1",
+            "AERA_NO_TREBLE_COMPATIBILITY_CHECK := 1",
+            "AERA_USE_LZ4_COMPRESSION := 1",
+            "AERA_DISPLAY_FORMAT_FILESYSTEMS_DEBUG_INFO := 1",
+            "AERA_WIPE_METADATA_AFTER_DATAFORMAT := 1",
+        ]
+        if dev.first_api_level >= 33:
+            aera_mk_lines.append("AERA_USE_AIDL_BOOT_CONTROL := 1")
+        if data_is_f2fs:
+            aera_mk_lines.append("AERA_FORCE_DATA_FORMAT_F2FS := 1")
+            aera_mk_lines.append("AERA_UNBIND_SDCARD_F2FS := 1")
+        if layout.super_size > 0:
+            aera_mk_lines.append(f"AERA_DYNAMIC_FULL_SIZE := {layout.super_size}")
+        if build_target == "vendorboot":
+            aera_mk_lines.append("AERA_VENDOR_BOOT_RECOVERY := 1")
+        elif build_target == "recovery" and dev.is_ab:
+            aera_mk_lines.append("AERA_AB_DEVICE_WITH_RECOVERY_PARTITION := 1")
+        if dev.is_ab:
+            aera_mk_lines.append("AERA_AB_DEVICE := 1")
+        if dev.virtual_ab:
+            aera_mk_lines.append("AERA_VIRTUAL_AB_DEVICE := 1")
+
+        (dt_dir / f"aera_{dev.codename}.mk").write_text(
+            "\n".join(aera_mk_lines) + "\n",
+            encoding="utf-8",
+        )
+
+        patch_lines.extend(
+            [
+                "",
+                "# AERA Recovery Project (aera-16.0 / Android 16 bp2a) Flags",
+                f"include $(DEVICE_PATH)/aera_{dev.codename}.mk",
+                "ALLOW_MISSING_DEPENDENCIES := true",
+                "BUILD_BROKEN_DUP_RULES := true",
+                "BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true",
+                "BUILD_BROKEN_PLUGIN_VALIDATION := soong-libaosprecovery_defaults soong-libguitwrp_defaults soong-libminuitwrp_defaults soong-vold_defaults",
+                f"AERA_THEME := {disp.twrp_theme}",
+                "AERA_UI_ADAPTIVE_RESOLUTION := true",
+                "AERA_FRAMERATE := 120",
+                "AERA_INCLUDE_REPACKTOOLS := true",
+                "AERA_INCLUDE_RESETPROP := true",
+                "AERA_INCLUDE_LIBRESETPROP := true",
+                "AERA_INCLUDE_LPDUMP := true",
+                "AERA_INCLUDE_LPTOOLS := true",
+                "AERA_INCLUDE_FASTBOOTD := true",
+                "AERA_INCLUDE_LOGCAT := true",
+                "AERA_INCLUDE_7ZA := true",
+                "AERA_INCLUDE_ZSTD := true",
+                "AERA_NO_SCREEN_BLANK := true",
+                "AERA_USE_DMCTL := true",
+                "AERA_SKIP_ADDITIONAL_FSTAB := true",
+                "# Prevent anti-rollback mismatch on Android 16/17 vendor partitions",
+                "PLATFORM_SECURITY_PATCH := 2099-12-31",
+                "VENDOR_SECURITY_PATCH := 2099-12-31",
+            ]
+        )
+        if build_target == "vendorboot":
+            patch_lines.extend(
+                [
+                    "BOARD_USES_RECOVERY_AS_BOOT := true",
+                    "BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true",
+                    "BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true",
+                ]
+            )
+        if is_exynos_tensor:
+            patch_lines.append("TARGET_RECOVERY_PIXEL_FORMAT := ABGR_8888")
+        if has_ff_haptics:
+            patch_lines.append("TW_SUPPORT_INPUT_FF_HAPTICS := true")
+        if disp.backlight_path:
+            patch_lines.append(f'AERA_BRIGHTNESS_PATH := "{disp.backlight_path}"')
+            patch_lines.append(f"AERA_MAX_BRIGHTNESS := {disp.max_brightness}")
+            patch_lines.append(f"AERA_DEFAULT_BRIGHTNESS := {max(1, disp.max_brightness // 2)}")
+        if ordered_names:
+            mod_list_str = " ".join(ordered_names)
+            patch_lines.append(f'AERA_LOAD_VENDOR_MODULES := "{mod_list_str}"')
+            patch_lines.append("AERA_LOAD_VENDOR_MODULES_EXCLUDE_GKI := true")
+    elif flavor == "orangefox":
         patch_lines.extend(
             [
                 "",
@@ -715,7 +961,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="ANI-DeviceTree-Forge Recovery Device Tree Generator")
     ap.add_argument("--dump", required=True, help="Path to recovery_dump_<codename>.zip/.tar.gz or extracted directory")
     ap.add_argument("--output-dir", default=".", help="Repository root where device/<vendor>/<codename> will be written")
-    ap.add_argument("--recovery-flavor", default="twrp", choices=["twrp", "orangefox", "pbrp"])
+    ap.add_argument("--recovery-flavor", default="twrp", choices=["twrp", "orangefox", "pbrp", "aera"])
     ap.add_argument("--maintainer", default="ANI-DeviceTree-Forge")
     ap.add_argument("--vendor", default="", help="Optional vendor override")
     ap.add_argument("--codename", default="", help="Optional codename override")
@@ -734,6 +980,8 @@ def main() -> None:
         fstab_entries = parse_fstab_files(dump_dir)
 
         primary_img, build_target = detect_primary_image(dump_dir, manifest, dev)
+        vboot_hdr = parse_vendor_boot_header(dump_dir / "images" / "vendor_boot.img")
+        vkb_hdr = parse_vendor_boot_header(dump_dir / "images" / "vendor_kernel_boot.img")
         dt_rel = f"device/{dev.vendor}/{dev.codename}"
         dt_dir = Path(args.output_dir).resolve() / dt_rel
 
@@ -741,16 +989,38 @@ def main() -> None:
             shutil.rmtree(dt_dir)
         dt_dir.mkdir(parents=True, exist_ok=True)
 
+        # Split vendor_boot v4 + vendor_kernel_boot devices (e.g. Pixel 7/8/9/10 Tensor)
+        # carry DTB in vendor_kernel_boot rather than vendor_boot; our native VNDRBOOT v4
+        # parser produces a cleaner, exact tree than legacy twrpdtgen for these layouts.
+        split_vboot_v4 = (
+            build_target == "vendorboot"
+            and vboot_hdr is not None
+            and vboot_hdr.header_version >= 4
+            and vboot_hdr.dtb_size == 0
+            and vkb_hdr is not None
+        )
+
         used_twrpdtgen = False
-        if primary_img is not None and not args.skip_twrpdtgen:
+        if primary_img is not None and not args.skip_twrpdtgen and not split_vboot_v4:
             gen_dir = run_twrpdtgen(primary_img, tmp_path / "twrpdtgen_out")
             if gen_dir is not None and gen_dir.is_dir():
                 shutil.copytree(gen_dir, dt_dir, dirs_exist_ok=True)
                 used_twrpdtgen = True
 
         if not used_twrpdtgen:
-            print(f"[forge] Building clean recovery tree skeleton for {dt_rel} (target: {build_target}image)...")
-            generate_fallback_skeleton(dt_dir, dev, disp, layout, build_target, dump_dir)
+            reason = "split vendor_boot v4 + vendor_kernel_boot layout" if split_vboot_v4 else "fallback skeleton"
+            print(f"[forge] Building clean recovery tree ({reason}) for {dt_rel} (target: {build_target}image)...")
+            generate_fallback_skeleton(
+                dt_dir,
+                dev,
+                disp,
+                layout,
+                build_target,
+                dump_dir,
+                flavor=args.recovery_flavor,
+                vboot_hdr=vboot_hdr,
+                vkb_hdr=vkb_hdr,
+            )
 
         ko_count, ko_names = patch_recovery_tree(
             dt_dir=dt_dir,

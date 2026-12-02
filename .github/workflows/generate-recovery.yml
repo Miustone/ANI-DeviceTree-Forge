@@ -20,8 +20,9 @@ on:
           - twrp
           - orangefox
           - pbrp
+          - aera
       manifest_branch:
-        description: 'Recovery manifest branch (leave "auto" for recommended Android 12.1 / A13-16 compatible manifest)'
+        description: 'Recovery manifest branch (leave "auto" for recommended manifest; aera defaults to aera-16.0)'
         required: false
         default: 'auto'
       build_target_override:
@@ -126,6 +127,31 @@ jobs:
             --maintainer "$MAINTAINER" \
             --meta-out /tmp/forge-dump/build_meta.json
 
+      - name: Extract stock vendor_boot.img for safe ramdisk-only patching (if present)
+        run: |
+          mkdir -p /tmp/forge-dump/stock
+          python3 - "${{ steps.fetch.outputs.dump_path }}" "/tmp/forge-dump/stock/vendor_boot.img" <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import Path
+          src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+          if zipfile.is_zipfile(src):
+              with zipfile.ZipFile(src) as zf:
+                  for m in zf.namelist():
+                      if m.endswith("images/vendor_boot.img"):
+                          dst.write_bytes(zf.read(m))
+                          print(f"[forge] Extracted stock vendor_boot.img ({dst.stat().st_size} bytes)")
+                          break
+          elif tarfile.is_tarfile(src):
+              with tarfile.open(src, "r:*") as tf:
+                  for m in tf.getmembers():
+                      if m.isfile() and m.name.endswith("images/vendor_boot.img"):
+                          f = tf.extractfile(m)
+                          if f:
+                              dst.write_bytes(f.read())
+                              print(f"[forge] Extracted stock vendor_boot.img ({dst.stat().st_size} bytes)")
+                          break
+          PY
+
       - name: Upload generated device tree artifact
         uses: actions/upload-artifact@v4
         with:
@@ -133,6 +159,15 @@ jobs:
           path: |
             ${{ steps.gen.outputs.device_path }}
             /tmp/forge-dump/build_meta.json
+
+      - name: Upload stock vendor_boot artifact for safe fragment patching
+        if: steps.gen.outputs.build_target == 'vendorboot'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-vendor-boot-${{ steps.gen.outputs.codename }}
+          path: /tmp/forge-dump/stock/vendor_boot.img
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Commit generated device tree to fork
         if: inputs.commit_tree == true
@@ -164,19 +199,22 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     steps:
-      - name: Aggressive Runner Disk Cleanup (Free ~30 GB for Android Build)
+      - name: Aggressive Runner Disk Cleanup (Free ~40 GB for Android 12-16 Build)
         run: |
           df -h
           sudo rm -rf \
             /usr/share/dotnet \
             /usr/local/lib/android \
             /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache \
             /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/local/share/powershell \
             /usr/local/.ghcup \
             /usr/share/swift \
             /usr/local/julia* \
             /usr/share/miniconda \
+            /usr/local/lib/node_modules \
             /opt/az
           docker system prune -af 2>/dev/null || true
           sudo apt-get clean
@@ -219,7 +257,14 @@ jobs:
           mkdir -p "$WORK"
           cd "$WORK"
 
-          if [ "$FLAVOR" = "orangefox" ]; then
+          if [ "$FLAVOR" = "aera" ]; then
+            BRANCH="${REQ_BRANCH}"
+            [ "$BRANCH" = "auto" ] && BRANCH="aera-16.0"
+            SRC_DIR="$WORK/aera"
+            mkdir -p "$SRC_DIR" && cd "$SRC_DIR"
+            repo init --depth=1 -u https://github.com/AERA-Recovery/android_manifest.git -b "$BRANCH"
+            repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags --optimized-fetch
+          elif [ "$FLAVOR" = "orangefox" ]; then
             BRANCH="${REQ_BRANCH}"
             [ "$BRANCH" = "auto" ] && BRANCH="12.1"
             SRC_DIR="$WORK/fox_${BRANCH}"
@@ -252,6 +297,14 @@ jobs:
           name: recovery-device-tree-${{ needs.generate-tree.outputs.codename }}
           path: ${{ steps.sync.outputs.src_dir }}/${{ needs.generate-tree.outputs.device_path }}
 
+      - name: Download stock vendor_boot.img for safe fragment repacking (if available)
+        if: needs.generate-tree.outputs.build_target == 'vendorboot'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: stock-vendor-boot-${{ needs.generate-tree.outputs.codename }}
+          path: /tmp/forge_stock
+
       - name: Compile Recovery Image
         id: compile
         shell: bash
@@ -276,7 +329,12 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL="C"
 
-          if [ "$FLAVOR" = "orangefox" ]; then
+          if [ "$FLAVOR" = "aera" ]; then
+            export AERA_MAINTAINER="$MAINTAINER"
+            export AERA_AB_DEVICE="$AB_DEVICE"
+            export AERA_VIRTUAL_AB_DEVICE="$VIRTUAL_AB"
+            [ "$TARGET" = "vendorboot" ] && export AERA_VENDOR_BOOT_RECOVERY=1
+          elif [ "$FLAVOR" = "orangefox" ]; then
             export FOX_BUILD_DEVICE="$CODENAME"
             export OF_MAINTAINER="$MAINTAINER"
             export OF_AB_DEVICE="$AB_DEVICE"
@@ -288,13 +346,57 @@ jobs:
           fi
 
           set -e
-          lunch "${MAKEFILE_NAME}-eng"
+          if [ "$FLAVOR" = "aera" ]; then
+            lunch "${MAKEFILE_NAME}-bp2a-eng" || lunch "${MAKEFILE_NAME}-eng"
+          else
+            lunch "${MAKEFILE_NAME}-eng"
+          fi
           mka adbd "${TARGET}image" -j$(nproc --all)
 
           OUT_PROD="$SRC_DIR/out/target/product/$CODENAME"
           mkdir -p "$HOME/forge_release"
-          find "$OUT_PROD" -maxdepth 1 -type f \( -name '*.img' -o -name '*OrangeFox*.zip' -o -name '*PBRP*.zip' \) \
+          find "$OUT_PROD" -maxdepth 1 -type f \( -name '*.img' -o -name '*AERA*.zip' -o -name '*OrangeFox*.zip' -o -name '*PBRP*.zip' \) \
             -exec cp -v {} "$HOME/forge_release/" \;
+
+          # Safe vendor_boot v4 fragment repack: replace ONLY vendor_ramdisk/recovery.cpio in stock vendor_boot.img
+          # so stock Android platform ramdisk, bootconfig, cmdline & header stay 100% intact!
+          if [ "$TARGET" = "vendorboot" ] && [ -f /tmp/forge_stock/vendor_boot.img ] && [ -f "$OUT_PROD/vendor_boot.img" ]; then
+            MAGISKBOOT=""
+            for mb in \
+              "$SRC_DIR/vendor/recovery/tools/magiskboot" \
+              "$SRC_DIR/vendor/recovery/prebuilt/x86_64/magiskboot"; do
+              [ -x "$mb" ] && { MAGISKBOOT="$mb"; break; }
+            done
+            if [ -n "$MAGISKBOOT" ]; then
+              echo "[forge] Creating safe stock-patched vendor_boot image (replacing ONLY recovery.cpio fragment)..."
+              mkdir -p /tmp/forge_repack/built /tmp/forge_repack/stock
+              (
+                cd /tmp/forge_repack/built
+                "$MAGISKBOOT" unpack -n "$OUT_PROD/vendor_boot.img" || true
+              )
+              BUILT_REC=""
+              for cand in \
+                /tmp/forge_repack/built/vendor_ramdisk/recovery.cpio \
+                /tmp/forge_repack/built/vendor_ramdisk/ramdisk.cpio \
+                /tmp/forge_repack/built/ramdisk.cpio; do
+                [ -f "$cand" ] && { BUILT_REC="$cand"; break; }
+              done
+              if [ -n "$BUILT_REC" ]; then
+                (
+                  cd /tmp/forge_repack/stock
+                  cp -f /tmp/forge_stock/vendor_boot.img stock.img
+                  "$MAGISKBOOT" unpack -n stock.img
+                  if [ -f vendor_ramdisk/recovery.cpio ]; then
+                    cp -f "$BUILT_REC" vendor_ramdisk/recovery.cpio
+                    "$MAGISKBOOT" repack stock.img "$HOME/forge_release/vendor_boot_${FLAVOR}_stock_patched.img"
+                    cp -f "$BUILT_REC" "$HOME/forge_release/recovery_ramdisk_${FLAVOR}.cpio"
+                    echo "[forge] Built safe stock-patched vendor_boot_${FLAVOR}_stock_patched.img!"
+                  fi
+                ) || echo "::warning::Safe vendor_boot fragment repack skipped (non-fatal)."
+              fi
+            fi
+          fi
+
           cp -f "$SRC_DIR/${{ needs.generate-tree.outputs.device_path }}/FORGE_REPORT.md" "$HOME/forge_release/" 2>/dev/null || true
           ls -lh "$HOME/forge_release"
 
@@ -313,6 +415,7 @@ jobs:
           files: |
             ~/forge_release/*.img
             ~/forge_release/*.zip
+            ~/forge_release/*.cpio
             ~/forge_release/FORGE_REPORT.md
           body: |
             ## ANI-DeviceTree-Forge Automated Recovery Build

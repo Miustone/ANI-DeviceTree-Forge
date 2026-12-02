@@ -108,8 +108,10 @@ _forge_collect_gki_modules() {
 
     # B) Match loaded modules against touch, display, panel, input, haptics, USB & bus patterns
     if [ -s "$loaded_list" ]; then
-      grep -iE '(touch|ts_|_ts$|tp_|_tp$|goodix|gt9|gt1|focaltech|ft5|ft8|fts|novatek|nt36|synaptics|syna|s390|himax|hx83|ilitek|ili9|sec_ts|xiaomi_touch|oplus_bsp_tp|oneplus|xiaomi_disp|panel|display|drm|msm_drm|mi_disp|mtk_disp|dsi|backlight|bl_|i2c|spi_|gpio|pinctrl|pmic|regulator|phy|dwc3|usb|typec|tcpc|extcon|battery|charger|haptic|vibrator|aw86|input|key|hall|fingerprint)' \
-        "$loaded_list" >> "$seeds" 2>/dev/null || true
+      grep -iE '(touch|ts_|_ts$|tp_|_tp$|goodix|gt9|gt1|focaltech|focal_touch|ft5|ft8|fts|novatek|nt36|synaptics|syna|s390|himax|hx83|ilitek|ili9|sec_ts|sec_touch|goog_touch|fps_touch|xiaomi_touch|oplus_bsp_tp|oneplus|xiaomi_disp|panel|gs_panel|display|drm|exynos_drm|msm_drm|mi_disp|mtk_disp|dsi|backlight|bl_|i2c|spi_|gpio|pinctrl|pmic|regulator|phy|dwc3|usb|typec|tcpc|extcon|battery|charger|haptic|vibrator|aw86|cs40l26|cl_dsp|input|key|hall|fingerprint)' \
+        "$loaded_list" \
+        | grep -ivE '(audio|snd_soc|cam|camera|sensor|modem|wlan|wifi|bcmdhd|cnss|bluetooth|bt_|nfc|uwb|dw3000|mcps|mali|gxp|lwis|bigwave|unit_test|kutf|sample_test)' \
+        >> "$seeds" 2>/dev/null || true
     fi
 
     # C) Cross-check touchscreen driver names mentioned in /proc/bus/input/devices
