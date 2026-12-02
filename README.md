@@ -9,9 +9,13 @@
 
 > **[Changelog](CHANGELOG.md)** • **[XDA Thread Template](XDA_THREAD.txt)** • **[Releases](https://github.com/Miustone/ANI-DeviceTree-Forge/releases)** • **[AROMA-Next Ecosystem](https://github.com/Miustone/AROMA-Next-Installer)**
 
+> [!IMPORTANT]
+> **🚀 FULL TOUCH GUI EVERYWHERE — Bye-bye Volume-Key menus! (`ANI V26.12-RC4`)**
+> Flash **ANY** ANI ZIP (Modules, AnyKernel3 Kernels, `ANI-DT-Forge.zip`, Demo, ANF Filemanager, DFE+RO2RW) directly inside **Magisk, KernelSU & APatch Manager** or **Custom Recovery** — opens the **exact same 60–120Hz Material 3 Touch GUI + Stereo Speaker Audio**, with **1-Tap Recovery Handover** (`openrecoveryscript` + preset replay) for live partition writes! *(Automatic Volume-Key fallback on Android <10 / headless)*
+
 `ANI-DeviceTree-Forge` solves the classic Android chicken-and-egg problem for phones without an existing Custom Recovery or Custom ROM Device Tree:
 
-1. **Flash ONE read-only `ANI-DT-Forge.zip` directly on your rooted phone** in **Magisk, KernelSU, or APatch** (`BOOTMODE=1` native Volume Key Selector) — or in any **Custom Recovery** (`BOOTMODE=0` 60–120Hz Touch GUI).
+1. **Flash ONE read-only `ANI-DT-Forge.zip` directly on your rooted phone** in **Magisk, KernelSU, or APatch** (`BOOTMODE=1` — **full 60–120Hz Material 3 Touch GUI + Stereo Speaker Audio** right inside Android 10–17+ via `ANI V26.12-RC4`, with automatic Volume Key fallback on Android <10) — or in any **Custom Recovery** (`BOOTMODE=0` 60–120Hz Touch GUI).
 2. **Choose your target mode** right on the device:
    - **Mode 1 — Recovery Device Tree & Cloud Auto-Build (TWRP / OrangeFox / PBRP)** (~40–120 MB dump)
    - **Mode 2 — Custom ROM Bringup Skeleton (AOSP / LineageOS)** (~15–50 MB metadata dump — *no 8 GB full partition dump!*)
@@ -126,7 +130,7 @@ flowchart LR
 ANI-DeviceTree-Forge/
 ├── ani-dumper/                  # AROMA-Next-Installer Template (BOOTMODE=0 & 1)
 │   ├── module.prop              # Root manager metadata (auto-cleans on reboot)
-│   ├── customize.sh             # Unified VolKey (BOOTMODE=1) & Recovery dispatcher
+│   ├── customize.sh             # Unified Android Touch GUI (BOOTMODE=1) & Recovery dispatcher
 │   ├── META-INF/com/google/android/
 │   │   ├── aroma-config         # Dual-Mode Wizard (Recovery vs. Custom ROM + Options)
 │   │   ├── magisk-installer     # Recovery-safe bridge (works even without /data/adb)
@@ -156,7 +160,7 @@ ANI-DeviceTree-Forge/
 
 ## Credits & Companion Repositories
 
-- **[AROMA-Next-Installer (`ANI`)](https://github.com/Miustone/AROMA-Next-Installer)** & **[`aroma-next-action`](https://github.com/Miustone/aroma-next-action)** by **Miustone** — 64-bit DRM/KMS Touch GUI, native `BOOTMODE=1` Volume Key Engine, and zero-bloat CI packager.
+- **[AROMA-Next-Installer (`ANI`)](https://github.com/Miustone/AROMA-Next-Installer)** & **[`aroma-next-action`](https://github.com/Miustone/aroma-next-action)** by **Miustone** — 64-bit DRM/KMS + Native Android `BOOTMODE=1` Touch GUI & Stereo Audio Engine (with automatic Volume Key fallback), and zero-bloat CI packager.
 - **Companion ANI Projects:** [`ADSD`](https://github.com/Miustone/ADSD) • [`NLSound`](https://github.com/Miustone/NLSound) • [`SmaliPatcherANI`](https://github.com/Miustone/SmaliPatcherANI) • [`AROMA-Next-AnyKernel3`](https://github.com/Miustone/AROMA-Next-AnyKernel3)
 - **[`twrpdtgen`](https://github.com/twrpdtgen/twrpdtgen)** by Sebastiano Barezzi — foundational boot/recovery image extraction & TWRP device tree generator.
 - **[`Action-OFRP-Builder`](https://github.com/1ndevelopment/Action-OFRP-Builder)** — architectural inspiration for automated GitHub Actions recovery compilation workflows.

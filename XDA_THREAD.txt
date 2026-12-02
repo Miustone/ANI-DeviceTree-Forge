@@ -4,6 +4,11 @@
 
 [COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
 
+[CENTER][SIZE=4][B][COLOR=#E67E22]🚀 FULL TOUCH GUI EVERYWHERE — Bye-bye Volume-Key menus! (ANI V26.12-RC4)[/COLOR][/B][/SIZE][/CENTER]
+Flash [B]ANY[/B] ANI ZIP (Modules, AnyKernel3 Kernels, [ICODE]ANI-DT-Forge.zip[/ICODE], Demo, ANF Filemanager, DFE+RO2RW) directly inside [B]Magisk, KernelSU & APatch Manager[/B] or [B]Custom Recovery[/B] — opens the [B]exact same 60–120Hz Material 3 Touch GUI + Stereo Speaker Audio[/B], with [B]1-Tap Recovery Handover[/B] ([ICODE]openrecoveryscript[/ICODE] + preset replay) for live partition writes! [I](Automatic Volume-Key fallback on Android <10 / headless.)[/I]
+
+[CENTER][COLOR=#555555]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/COLOR][/CENTER]
+
 [B][COLOR=#0099CC]ANI-DeviceTree-Forge[/COLOR][/B] solves the classic Android chicken-and-egg problem for devices that have root access (Magisk / KernelSU / APatch) — or a rough Recovery — but [B]no working Custom Recovery or Custom ROM Device Tree yet[/B]!
 
 Flash [B]one single read-only ZIP[/B] ([ICODE]ANI-DT-Forge.zip[/ICODE]) directly on your phone, collect a compact dump via [B][URL=https://xdaforums.com/t/aroma-next-installer.4809387/]AROMA-Next-Installer (ANI)[/URL][/B], fork the repo on GitHub, and let [B]GitHub Actions[/B] generate your complete [ICODE]device/<vendor>/<codename>[/ICODE] tree — and in Recovery Mode, [B][COLOR=#00AA55]automatically compile TWRP, OrangeFox, or PBRP[/COLOR][/B] straight into a GitHub Release!
@@ -15,7 +20,7 @@ Flash [B]one single read-only ZIP[/B] ([ICODE]ANI-DT-Forge.zip[/ICODE]) directly
 [LIST]
 [*][B][COLOR=#00AA55]100% Read-Only On-Device Dumper (Single Config Dual-Mode UI):[/COLOR][/B]
   [LIST]
-  [*]Flash in [B]Magisk, KernelSU, or APatch[/B] ([ICODE]BOOTMODE=1[/ICODE]) → automatically runs [B]ANI's native C Volume Key Selector[/B]!
+  [*]Flash in [B]Magisk, KernelSU, or APatch[/B] ([ICODE]BOOTMODE=1[/ICODE]) → launches the [B]full 60–120Hz AMOLED Modern Material 3 Touch GUI + Stereo Speaker Audio[/B] right on top of Android 10–17+ (powered by [B]ANI V26.12-RC4[/B] — bye-bye mandatory Volume Keys; automatic VolKey fallback on Android <10)!
   [*]Flash in [B]Custom Recovery[/B] ([ICODE]BOOTMODE=0[/ICODE]) → full 60–120Hz [B]AMOLED Modern Material 3 Touch GUI[/B] + built-in [B]AROMA-Next-Filemanager (ANF)[/B] — works even if [ICODE]/data[/ICODE] is encrypted!
   [*]Zero partitions modified. Auto-detects codename, Android/SDK version, A/B vs. Virtual A/B slot, Dynamic Partitions ([ICODE]super[/ICODE]), GKI 2.0 status, and recovery layout ([ICODE]recovery[/ICODE] / [ICODE]vendor_boot[/ICODE] / [ICODE]boot[/ICODE]).
   [/LIST]
@@ -39,7 +44,7 @@ Flash [B]one single read-only ZIP[/B] ([ICODE]ANI-DT-Forge.zip[/ICODE]) directly
 [B]GitHub Releases:[/B] [URL=https://github.com/Miustone/ANI-DeviceTree-Forge/releases]https://github.com/Miustone/ANI-DeviceTree-Forge/releases[/URL]
 
 [LIST=1]
-[*]Download [B][COLOR=#00AA55]ANI-DT-Forge.zip[/COLOR][/B] and flash it in [B]Magisk / KernelSU / APatch[/B] (Volume Keys) or in [B]Custom Recovery[/B] (Touch GUI).
+[*]Download [B][COLOR=#00AA55]ANI-DT-Forge.zip[/COLOR][/B] and flash it in [B]Magisk / KernelSU / APatch[/B] or in [B]Custom Recovery[/B] — full Material 3 Touch GUI works in both!
 [*]Select [B]Mode 1 (Recovery Dump)[/B], [B]Mode 2 (Custom ROM Dump)[/B], or [B]Dual Dump[/B].
 [*]Grab your compact dump archive from [ICODE]/sdcard/ANI-DT-Forge/[/ICODE] ([ICODE]recovery_dump_<codename>.zip[/ICODE] or [ICODE]rom_dump_<codename>.zip[/ICODE]).
 [*][B]Fork[/B] [URL=https://github.com/Miustone/ANI-DeviceTree-Forge]Miustone/ANI-DeviceTree-Forge[/URL] on GitHub.

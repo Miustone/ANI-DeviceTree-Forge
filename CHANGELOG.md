@@ -1,5 +1,10 @@
 # Changelog — ANI-DeviceTree-Forge
 
+## v1.1.0 — 2026-12-02
+- **Upgraded to AROMA-Next-Installer (`ANI`) `V26.12-RC4` — Native Android Touch GUI & Stereo Speaker Audio in `BOOTMODE=1`:**
+  - Flashing `ANI-DT-Forge.zip` directly inside **Magisk, KernelSU, or APatch Manager** on Android 10–17+ now opens the **full 60–120Hz AMOLED Modern Material 3 Touch GUI + Stereo Speaker UI sounds** right over Android (automatic Volume-Key fallback on Android <10 / headless).
+  - Adds Full-Screen Landscape Rotation (`0°/90°/180°/270°` keeping the Appearance menu open), accurate local status-bar clock, 5 Live Sound Packs, and refined haptics.
+
 ## v1.0.0 — 2026-12-01
 - **Initial Open-Source Release (`ANI-DeviceTree-Forge`):**
   - Solves the Android chicken-and-egg problem for devices without a Custom Recovery or Custom ROM Device Tree via a single read-only **AROMA-Next-Installer (`ANI`)** ZIP + automated **GitHub Actions** cloud workflows.
