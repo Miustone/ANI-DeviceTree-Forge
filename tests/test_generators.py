@@ -531,9 +531,10 @@ class TestForgeGenerators(unittest.TestCase):
             self.assertIn("min_vrefresh 120", hw_rc)
             self.assertTrue((dt / "recovery" / "root" / "init.recovery.gs201.rc").is_file())
             wifi_rc = (dt / "recovery" / "root" / "init.recovery.wifi.rc").read_text(encoding="utf-8")
-            self.assertIn("insmod /vendor/lib/modules/cfg80211.ko", wifi_rc)
-            self.assertIn("insmod /vendor/lib/modules/bcmdhd4389.ko", wifi_rc)
+            self.assertIn("on property:twrp.modules.loaded=true", wifi_rc)
             self.assertIn("wpa_supplicant", wifi_rc)
+            forge_mod_rc = (dt / "recovery" / "root" / "system" / "etc" / "init" / "init.recovery.forge_modules.rc").read_text(encoding="utf-8")
+            self.assertLess(forge_mod_rc.index("cfg80211.ko"), forge_mod_rc.index("bcmdhd4389.ko"))
             self.assertTrue((dt / "recovery" / "root" / "vendor" / "etc" / "wifi" / "wpa_supplicant.conf").is_file())
             self.assertTrue((dt / "recovery" / "root" / "vendor" / "firmware" / "fw_bcmdhd.bin").is_file())
             # Verify first-stage vendor_kernel_boot .ko (exynos-drm.ko) was deduplicated
