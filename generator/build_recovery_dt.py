@@ -809,10 +809,14 @@ def patch_recovery_tree(
             and re.search(r"\.ko(\.[a-z0-9]+)*$", p.name)
             and not ko_skip_re.search(p.name)
         )
+        # Broadcom bcmdhd is FullMAC (uses cfg80211 directly, never mac80211) — skip mac80211.ko to save ~2 MB
+        has_bcmdhd = any(p.name.lower().startswith("bcmdhd") for p in all_ko_files)
         ko_files: List[Path] = []
         for p in all_ko_files:
             if _norm_mod(p.name) in first_stage_mods:
                 deduped_count += 1
+                continue
+            if has_bcmdhd and p.name.lower().startswith("mac80211."):
                 continue
             ko_files.append(p)
         if deduped_count:
@@ -859,6 +863,8 @@ def patch_recovery_tree(
         if fw_src_dir.is_dir():
             for fp in sorted(fw_src_dir.iterdir()):
                 if fp.is_file():
+                    if fp.name.endswith(".map") or "_EVT" in fp.name or "_PROTO" in fp.name:
+                        continue
                     fw_dst.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(fp, fw_dst / fp.name)
                     fw_copied_names.append(fp.name)
@@ -1137,6 +1143,9 @@ on property:sys.usb.controller=dummy_udc.0
             hw_rc_lines.append(f"    setprop sys.usb.controller {usb_ctrl}")
             if "dwc3" in usb_ctrl.lower() or is_exynos_tensor:
                 hw_rc_lines.append(f"    wait /sys/class/udc/{usb_ctrl} 5")
+                if is_exynos_tensor:
+                    usb_base = usb_ctrl.split(".")[0]
+                    hw_rc_lines.append(f"    write /sys/devices/platform/{usb_base}.usb/usb_data_enabled 1")
                 hw_rc_lines.append(f"    write /sys/class/udc/{usb_ctrl}/device/../mode peripheral")
         hw_rc_lines.extend(["", "on boot"])
         if min_vr_path:
@@ -1145,7 +1154,24 @@ on property:sys.usb.controller=dummy_udc.0
             panel_dir = min_vr_path.rsplit("/", 1)[0]
             hw_rc_lines.append(f"    write {panel_dir}/panel_idle 0")
         if usb_ctrl and ("dwc3" in usb_ctrl.lower() or is_exynos_tensor):
+            if is_exynos_tensor:
+                usb_base = usb_ctrl.split(".")[0]
+                hw_rc_lines.append(f"    write /sys/devices/platform/{usb_base}.usb/usb_data_enabled 1")
             hw_rc_lines.append(f"    write /sys/class/udc/{usb_ctrl}/device/../mode peripheral")
+        if usb_ctrl:
+            hw_rc_lines.extend(
+                [
+                    "    start aera-usb-ensure",
+                    "",
+                    "# Re-trigger ConfigFS ADB once Type-C/UDC finishes binding if early on-fs adbd raced",
+                    'service aera-usb-ensure /system/bin/sh -c "sleep 5; if [ \\"$(getprop sys.usb.state)\\" != \\"adb\\" ] && [ \\"$(getprop sys.usb.state)\\" != \\"mtp,adb\\" ]; then setprop sys.usb.config none; sleep 1; setprop sys.usb.config adb; fi"',
+                    "    disabled",
+                    "    oneshot",
+                    "    user root",
+                    "    group root",
+                    "    seclabel u:r:recovery:s0",
+                ]
+            )
 
         (rec_root / f"init.recovery.{dev.codename}.rc").write_text(
             "\n".join(hw_rc_lines) + "\n",

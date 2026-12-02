@@ -250,6 +250,10 @@ _forge_collect_recovery_extras() {
       "$src_dir"/cs40l26*; do
       [ -f "$f" ] || continue
       bn="$(basename "$f")"
+      # Skip debug symbol maps & engineering EVT/PROTO calibration files to keep vendor_boot lean
+      case "$bn" in
+        *.map|*_EVT*|*_PROTO*) continue ;;
+      esac
       [ -f "$fw_dst/$bn" ] && continue
       sz="$(wc -c < "$f" 2>/dev/null || echo 0)"
       [ $((fw_bytes + sz)) -gt "$max_bytes" ] && continue
