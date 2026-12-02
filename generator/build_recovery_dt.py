@@ -453,6 +453,17 @@ COMMON_LUNCH_CHOICES := \\
         ab_parts.append("system_dlkm")
     ab_parts_str = " \\\n    ".join(ab_parts)
 
+    ab_block = "# A-only device"
+    if dev.is_ab:
+        ab_block = (
+            "AB_OTA_UPDATER := true\n"
+            "AB_OTA_PARTITIONS += \\\n"
+            f"    {ab_parts_str}\n\n"
+            "PRODUCT_PACKAGES += \\\n"
+            "    update_engine_sideload \\\n"
+            "    otapreopt_script"
+        )
+
     (dt_dir / "device.mk").write_text(
         f"""LOCAL_PATH := device/{dev.vendor}/{dev.codename}
 
@@ -462,14 +473,7 @@ PRODUCT_SHIPPING_API_LEVEL := {dev.first_api_level}
 {'PRODUCT_BUILD_VENDOR_BOOT_IMAGE := true' if build_target == 'vendorboot' else ''}
 
 # A/B & Virtual A/B Support
-{f'''AB_OTA_UPDATER := true
-AB_OTA_PARTITIONS += \\
-    {ab_parts_str}
-
-PRODUCT_PACKAGES += \\
-    update_engine_sideload \\
-    otapreopt_script
-''' if dev.is_ab else '# A-only device'}
+{ab_block}
 
 # Fastbootd
 PRODUCT_PACKAGES += \\
