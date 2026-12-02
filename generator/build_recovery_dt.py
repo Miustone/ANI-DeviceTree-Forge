@@ -348,6 +348,7 @@ def sanitize_recovery_fstab(
     entries: List[FstabEntry],
     dev: DeviceIdentity,
     layout: PartitionLayout,
+    enable_fbe: bool = False,
 ) -> Tuple[str, str]:
     """
     Convert real live /vendor/etc/fstab.* entries into:
@@ -392,7 +393,10 @@ def sanitize_recovery_fstab(
             if low.startswith(("avb", "checkpoint=", "quota", "reservedsize=", "sysfs_path=")):
                 continue
             if low.startswith(("fileencryption=", "metadata_encryption=", "keydirectory=", "wrappedkey", "encryptable=")):
-                fbe_notes.append(fp)
+                if enable_fbe:
+                    clean_flags.append(fp)
+                else:
+                    fbe_notes.append(fp)
                 continue
             clean_flags.append(fp)
 
@@ -596,9 +600,10 @@ COMMON_LUNCH_CHOICES := \\
     aera_dev_extras = ""
     if flavor == "aera":
         aera_dev_extras = (
-            "\n# AERA 16.0 runtime requirements (libandroidfw -> libincfs.so, wpa_supplicant -> secureclock-V1-ndk, logd -> task_profiles.json)\n"
+            "\n# AERA 16.0 runtime requirements (libandroidfw -> libincfs.so, wpa_supplicant -> secureclock-V1-ndk, AeraGpu -> libnativewindow, logd -> task_profiles.json)\n"
             "PRODUCT_PACKAGES += \\\n"
             "    libincfs \\\n"
+            "    libnativewindow \\\n"
             "    android.hardware.security.secureclock-V1-ndk\n\n"
             "PRODUCT_COPY_FILES += \\\n"
             "    system/core/libprocessgroup/profiles/task_profiles.json:recovery/root/system/etc/task_profiles.json\n"
@@ -764,6 +769,7 @@ def patch_recovery_tree(
     maintainer: str,
     build_target: str,
     props: Optional[Dict[str, str]] = None,
+    enable_fbe: bool = False,
 ) -> Tuple[int, List[str]]:
     """
     Apply ANI-DeviceTree-Forge patches to the generated recovery device tree:
@@ -779,7 +785,9 @@ def patch_recovery_tree(
     init_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Inject live fstab & twrp.flags
-    rec_fstab_text, twrp_flags_text = sanitize_recovery_fstab(fstab_entries, dev, layout)
+    rec_fstab_text, twrp_flags_text = sanitize_recovery_fstab(
+        fstab_entries, dev, layout, enable_fbe=enable_fbe
+    )
     (etc_dir / "recovery.fstab").write_text(rec_fstab_text, encoding="utf-8")
     (etc_dir / "twrp.flags").write_text(twrp_flags_text, encoding="utf-8")
     # Also keep legacy root copy if twrpdtgen references $(DEVICE_PATH)/recovery.fstab
@@ -1159,8 +1167,9 @@ on property:sys.usb.controller=dummy_udc.0
                 "BUILD_BROKEN_DUP_RULES := true",
                 "BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true",
                 "BUILD_BROKEN_PLUGIN_VALIDATION := soong-libaosprecovery_defaults soong-libguitwrp_defaults soong-libminuitwrp_defaults soong-vold_defaults",
-                "# Ensure libincfs.so & secureclock-V1-ndk.so (required by libandroidfw / wpa_supplicant) are always relinked",
+                "# Ensure libincfs.so, libnativewindow.so & secureclock-V1-ndk.so are always relinked into recovery",
                 "AERA_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libincfs.so",
+                "AERA_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libnativewindow.so",
                 "AERA_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.security.secureclock-V1-ndk.so",
                 f"AERA_THEME := {disp.twrp_theme}",
                 "AERA_UI_ADAPTIVE_RESOLUTION := true",
@@ -1182,6 +1191,21 @@ on property:sys.usb.controller=dummy_udc.0
                 "VENDOR_SECURITY_PATCH := 2099-12-31",
             ]
         )
+        if enable_fbe:
+            patch_lines.extend(
+                [
+                    "# FBE /data Decryption (opt-in via --enable-fbe)",
+                    "BOARD_USES_METADATA_PARTITION := true",
+                    "AERA_INCLUDE_CRYPTO := true",
+                    "AERA_INCLUDE_CRYPTO_FBE := true",
+                    "AERA_INCLUDE_FBE_METADATA_DECRYPT := true",
+                    "AERA_USE_FSCRYPT_POLICY := 2",
+                    "TW_INCLUDE_CRYPTO := true",
+                    "TW_INCLUDE_CRYPTO_FBE := true",
+                    "TW_INCLUDE_FBE_METADATA_DECRYPT := true",
+                    "TW_USE_FSCRYPT_POLICY := 2",
+                ]
+            )
         if usb_ctrl:
             patch_lines.extend(
                 [
@@ -1354,6 +1378,7 @@ def main() -> None:
     ap.add_argument("--vendor", default="", help="Optional vendor override")
     ap.add_argument("--codename", default="", help="Optional codename override")
     ap.add_argument("--skip-twrpdtgen", action="store_true", help="Skip invoking twrpdtgen and use built-in generator")
+    ap.add_argument("--enable-fbe", action="store_true", help="Enable FBE /data decryption flags & crypto framework")
     ap.add_argument("--meta-out", default="", help="Optional JSON file path to write resolved build metadata")
     args = ap.parse_args()
 
@@ -1421,6 +1446,7 @@ def main() -> None:
             maintainer=args.maintainer,
             build_target=build_target,
             props=props,
+            enable_fbe=args.enable_fbe,
         )
 
         makefile_name = detect_makefile_name(dt_dir, dev, args.recovery_flavor)

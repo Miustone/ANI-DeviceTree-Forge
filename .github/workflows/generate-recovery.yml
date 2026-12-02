@@ -54,6 +54,11 @@ on:
         required: false
         type: boolean
         default: true
+      enable_fbe:
+        description: 'Enable FBE /data decryption flags & crypto framework (requires matching device KeyMint/Weaver HALs)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -125,12 +130,16 @@ jobs:
         env:
           RECOVERY_FLAVOR: ${{ inputs.recovery_flavor }}
           MAINTAINER: ${{ inputs.maintainer }}
+          ENABLE_FBE: ${{ inputs.enable_fbe }}
         run: |
+          EXTRA_ARGS=""
+          [ "$ENABLE_FBE" = "true" ] && EXTRA_ARGS="--enable-fbe"
           python3 generator/build_recovery_dt.py \
             --dump "${{ steps.fetch.outputs.dump_path }}" \
             --output-dir . \
             --recovery-flavor "$RECOVERY_FLAVOR" \
             --maintainer "$MAINTAINER" \
+            $EXTRA_ARGS \
             --meta-out /tmp/forge-dump/build_meta.json
 
       - name: Extract stock vendor_boot.img for safe ramdisk-only patching (if present)
