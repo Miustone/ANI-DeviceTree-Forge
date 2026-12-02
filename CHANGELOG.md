@@ -8,6 +8,10 @@
   - CI automatically produces a safe stock-patched `vendor_boot_<flavor>_stock_patched.img` (replacing ONLY `vendor_ramdisk/recovery.cpio` so normal Android boot stays 100% untouched!).
   - Expanded smart GKI `.ko` dumper filter for Tensor/Exynos touch, display & Cirrus `cs40l26` haptics modules while excluding unrelated camera/modem/GPU/audio modules.
 
+- **Persistent 4 GB Zstd `ccache` & Verified Upstream Publishing:**
+  - `generate-recovery.yml` now restores and saves a 4 GB Zstd `ccache` via `actions/cache@v4` (`if: always()`), cutting rebuild times dramatically and preserving progress even after interrupted builds.
+  - Added opt-in **`Publish Verified Device Tree`** workflow (`publish-verified-tree.yml`): enforces real-hardware boot verification (`verified_boot`), generates `README.md` + `VERIFICATION.md` + upstream submission template, and optionally auto-creates/pushes a convention-compliant repo (e.g. `android_device_<vendor>_<codename>-AERA`) when `FORGE_PUBLISH_TOKEN` is configured.
+
 ## v1.1.0 — 2026-12-02
 - **Upgraded to AROMA-Next-Installer (`ANI`) `V26.12-RC4` — Native Android Touch GUI & Stereo Speaker Audio in `BOOTMODE=1`:**
   - Flashing `ANI-DT-Forge.zip` directly inside **Magisk, KernelSU, or APatch Manager** on Android 10–17+ now opens the **full 60–120Hz AMOLED Modern Material 3 Touch GUI + Stereo Speaker UI sounds** right over Android (automatic Volume-Key fallback on Android <10 / headless).

@@ -1,0 +1,325 @@
+name: Publish Verified Device Tree (Upstream Ready)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Run ID of a successful "Generate Recovery Tree & Build" run (leave blank to use committed tree in this repo)'
+        required: false
+        default: ''
+      vendor:
+        description: 'Device vendor (e.g. google, xiaomi, oneplus)'
+        required: true
+        default: ''
+      codename:
+        description: 'Device codename (e.g. cheetah, dodge, garnet)'
+        required: true
+        default: ''
+      recovery_flavor:
+        description: 'Target Custom Recovery project'
+        required: true
+        type: choice
+        default: 'aera'
+        options:
+          - aera
+          - twrp
+          - orangefox
+          - pbrp
+      target_branch:
+        description: 'Target branch name ("auto" picks aera-16.0 / twrp-12.1 / fox_12.1 / android-12.1)'
+        required: false
+        default: 'auto'
+      maintainer:
+        description: 'Maintainer name credited in README.md & VERIFICATION.md'
+        required: false
+        default: ''
+      verified_boot:
+        description: 'REQUIRED: Confirmed boots cleanly into Recovery on real hardware'
+        required: true
+        type: boolean
+        default: false
+      verified_touch:
+        description: 'Confirmed touchscreen input works on real hardware'
+        required: false
+        type: boolean
+        default: false
+      verified_adb:
+        description: 'Confirmed ADB shell / sideload works in Recovery'
+        required: false
+        type: boolean
+        default: false
+      verified_flashing:
+        description: 'Confirmed ZIP / image flashing works in Recovery'
+        required: false
+        type: boolean
+        default: false
+      verified_fbe_decrypt:
+        description: 'Confirmed /data FBE decryption works (optional)'
+        required: false
+        type: boolean
+        default: false
+      target_repo_override:
+        description: 'Optional custom target repo (owner/repo); blank uses official naming convention under your account'
+        required: false
+        default: ''
+      push_to_repo:
+        description: 'Create & push standalone device-tree repo (requires FORGE_PUBLISH_TOKEN secret with repo scope)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish-tree:
+    name: Package & Publish Verified Device Tree
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restrict publishing to repository owner
+        if: github.event.repository.owner.login != github.event.sender.login
+        run: |
+          echo "Only the repository owner may publish verified device trees."
+          exit 1
+
+      - name: Require real-hardware boot verification
+        if: inputs.verified_boot != true
+        run: |
+          echo "::error::Refusing to publish an unverified device tree! Please test the recovery on real hardware first and check 'verified_boot = true'."
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch device tree from CI artifact or local repo
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.source_run_id }}
+          VENDOR: ${{ inputs.vendor }}
+          CODENAME: ${{ inputs.codename }}
+        run: |
+          STAGE="/tmp/publish_tree"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+
+          if [ -n "$RUN_ID" ]; then
+            echo "[forge] Downloading recovery-device-tree-${CODENAME} from run ${RUN_ID}..."
+            gh run download "$RUN_ID" -R "${{ github.repository }}" -n "recovery-device-tree-${CODENAME}" -D "$STAGE"
+          else
+            LOCAL_DT="device/${VENDOR}/${CODENAME}"
+            if [ ! -d "$LOCAL_DT" ]; then
+              echo "::error::Neither source_run_id nor local directory '$LOCAL_DT' exists."
+              exit 1
+            fi
+            cp -a "$LOCAL_DT/." "$STAGE/"
+          fi
+
+          if [ ! -f "$STAGE/BoardConfig.mk" ] || [ ! -f "$STAGE/AndroidProducts.mk" ]; then
+            echo "::error::Fetched tree is missing BoardConfig.mk or AndroidProducts.mk!"
+            ls -la "$STAGE"
+            exit 1
+          fi
+          echo "stage=$STAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve official naming convention, README.md & VERIFICATION.md
+        id: meta
+        env:
+          STAGE: ${{ steps.fetch.outputs.stage }}
+          OWNER: ${{ github.repository_owner }}
+          VENDOR: ${{ inputs.vendor }}
+          CODENAME: ${{ inputs.codename }}
+          FLAVOR: ${{ inputs.recovery_flavor }}
+          REQ_BRANCH: ${{ inputs.target_branch }}
+          MAINTAINER_IN: ${{ inputs.maintainer }}
+          REPO_OVERRIDE: ${{ inputs.target_repo_override }}
+          RUN_ID: ${{ inputs.source_run_id }}
+          V_BOOT: ${{ inputs.verified_boot }}
+          V_TOUCH: ${{ inputs.verified_touch }}
+          V_ADB: ${{ inputs.verified_adb }}
+          V_FLASH: ${{ inputs.verified_flashing }}
+          V_FBE: ${{ inputs.verified_fbe_decrypt }}
+        run: |
+          MAINTAINER="${MAINTAINER_IN:-$OWNER}"
+          case "$FLAVOR" in
+            aera)
+              DEFAULT_BRANCH="aera-16.0"
+              DEFAULT_REPO="${OWNER}/android_device_${VENDOR}_${CODENAME}-AERA"
+              UPSTREAM_ORG="https://github.com/AERA-Recovery"
+              UPSTREAM_NAME="AERA Recovery Project"
+              LUNCH_CMD="lunch twrp_${CODENAME}-bp2a-eng"
+              ;;
+            orangefox)
+              DEFAULT_BRANCH="fox_12.1"
+              DEFAULT_REPO="${OWNER}/recovery_device_${VENDOR}_${CODENAME}"
+              UPSTREAM_ORG="https://gitlab.com/OrangeFox"
+              UPSTREAM_NAME="OrangeFox Recovery Project"
+              LUNCH_CMD="lunch twrp_${CODENAME}-eng"
+              ;;
+            pbrp)
+              DEFAULT_BRANCH="android-12.1"
+              DEFAULT_REPO="${OWNER}/android_device_${VENDOR}_${CODENAME}-pbrp"
+              UPSTREAM_ORG="https://github.com/PitchBlackRecoveryProject"
+              UPSTREAM_NAME="PitchBlack Recovery Project"
+              LUNCH_CMD="lunch pb_${CODENAME}-eng"
+              ;;
+            *)
+              DEFAULT_BRANCH="twrp-12.1"
+              DEFAULT_REPO="${OWNER}/android_device_${VENDOR}_${CODENAME}"
+              UPSTREAM_ORG="https://github.com/TeamWin"
+              UPSTREAM_NAME="TeamWin Recovery Project (TWRP)"
+              LUNCH_CMD="lunch twrp_${CODENAME}-eng"
+              ;;
+          esac
+
+          BRANCH="$REQ_BRANCH"
+          [ "$BRANCH" = "auto" ] && BRANCH="$DEFAULT_BRANCH"
+          TARGET_REPO="${REPO_OVERRIDE:-$DEFAULT_REPO}"
+
+          BUILD_TARGET="recoveryimage"
+          if grep -q "BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true" "$STAGE/BoardConfig.mk" 2>/dev/null; then
+            BUILD_TARGET="vendorbootimage"
+          elif grep -q "BOARD_USES_RECOVERY_AS_BOOT := true" "$STAGE/BoardConfig.mk" 2>/dev/null; then
+            BUILD_TARGET="bootimage"
+          fi
+
+          chk() { [ "$1" = "true" ] && echo "✅ Working" || echo "⏳ Untested / WIP"; }
+
+          cat > "$STAGE/README.md" <<EOF
+          # ${UPSTREAM_NAME} Device Tree — \`${VENDOR}/${CODENAME}\`
+
+          Hardware-verified ${UPSTREAM_NAME} device tree for **\`${VENDOR}/${CODENAME}\`**, generated and refined with **[ANI-DeviceTree-Forge](https://github.com/Miustone/ANI-DeviceTree-Forge)**.
+
+          - **Maintainer:** ${MAINTAINER}
+          - **Target Branch:** \`${BRANCH}\`
+          - **Build Target:** \`${BUILD_TARGET}\`
+
+          ## Hardware Verification Status
+
+          | Feature | Status |
+          | :--- | :--- |
+          | **Boot into Recovery** | $(chk "$V_BOOT") |
+          | **Touchscreen Input** | $(chk "$V_TOUCH") |
+          | **ADB Shell / Sideload** | $(chk "$V_ADB") |
+          | **ZIP / Image Flashing** | $(chk "$V_FLASH") |
+          | **FBE \`/data\` Decryption** | $(chk "$V_FBE") |
+
+          ## Build Instructions
+
+          \`\`\`bash
+          git clone -b ${BRANCH} https://github.com/${TARGET_REPO}.git device/${VENDOR}/${CODENAME}
+          source build/envsetup.sh
+          ${LUNCH_CMD}
+          mka adbd ${BUILD_TARGET}
+          \`\`\`
+
+          See [\`FORGE_REPORT.md\`](FORGE_REPORT.md) and [\`VERIFICATION.md\`](VERIFICATION.md) for partition layout, bundled GKI kernel modules, and safety notes.
+          EOF
+
+          cat > "$STAGE/VERIFICATION.md" <<EOF
+          # Hardware Verification Record — \`${VENDOR}/${CODENAME}\`
+
+          - **Verified By:** ${MAINTAINER}
+          - **Date (UTC):** $(date -u '+%Y-%m-%d %H:%M UTC')
+          - **Recovery Project:** ${UPSTREAM_NAME} (\`${BRANCH}\`)
+          - **Source Build Run:** $([ -n "$RUN_ID" ] && echo "https://github.com/${{ github.repository }}/actions/runs/${RUN_ID}" || echo "Local repository tree")
+
+          ## Tested Matrix
+          - [$([ "$V_BOOT" = "true" ] && echo x || echo ' ')] Boots cleanly into Recovery on real hardware
+          - [$([ "$V_TOUCH" = "true" ] && echo x || echo ' ')] Touchscreen responsive
+          - [$([ "$V_ADB" = "true" ] && echo x || echo ' ')] ADB shell & sideload functional
+          - [$([ "$V_FLASH" = "true" ] && echo x || echo ' ')] Flashing functional
+          - [$([ "$V_FBE" = "true" ] && echo x || echo ' ')] FBE \`/data\` decryption functional
+          EOF
+
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "target_repo=$TARGET_REPO" >> "$GITHUB_OUTPUT"
+          echo "upstream_org=$UPSTREAM_ORG" >> "$GITHUB_OUTPUT"
+          echo "upstream_name=$UPSTREAM_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_target=$BUILD_TARGET" >> "$GITHUB_OUTPUT"
+          echo "maintainer=$MAINTAINER" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified device tree package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ inputs.recovery_flavor }}-tree-${{ inputs.vendor }}-${{ inputs.codename }}
+          path: ${{ steps.fetch.outputs.stage }}
+
+      - name: Create & push standalone device-tree repository (if FORGE_PUBLISH_TOKEN is set)
+        id: push
+        if: inputs.push_to_repo == true
+        env:
+          PUBLISH_TOKEN: ${{ secrets.FORGE_PUBLISH_TOKEN }}
+          STAGE: ${{ steps.fetch.outputs.stage }}
+          TARGET_REPO: ${{ steps.meta.outputs.target_repo }}
+          BRANCH: ${{ steps.meta.outputs.branch }}
+          VENDOR: ${{ inputs.vendor }}
+          CODENAME: ${{ inputs.codename }}
+          UPSTREAM_NAME: ${{ steps.meta.outputs.upstream_name }}
+          MAINTAINER: ${{ steps.meta.outputs.maintainer }}
+        run: |
+          if [ -z "$PUBLISH_TOKEN" ]; then
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::FORGE_PUBLISH_TOKEN secret is not configured. Skipped auto-push; download the ready-to-push artifact instead (or add a PAT with repo scope as FORGE_PUBLISH_TOKEN)."
+            exit 0
+          fi
+
+          export GH_TOKEN="$PUBLISH_TOKEN"
+          if ! gh repo view "$TARGET_REPO" >/dev/null 2>&1; then
+            echo "[forge] Creating public repository $TARGET_REPO..."
+            gh repo create "$TARGET_REPO" --public \
+              --description "${UPSTREAM_NAME} device tree for ${VENDOR}/${CODENAME} (verified via ANI-DeviceTree-Forge)"
+          fi
+
+          cd "$STAGE"
+          git init -b "$BRANCH"
+          git config user.name "$MAINTAINER"
+          git config user.email "${MAINTAINER}@users.noreply.github.com"
+          git add -A
+          git commit -m "tree: verified ${UPSTREAM_NAME} device tree for ${VENDOR}/${CODENAME}"
+          git remote add origin "https://x-access-token:${PUBLISH_TOKEN}@github.com/${TARGET_REPO}.git"
+          git push --force origin "$BRANCH"
+
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "[forge] Successfully pushed verified tree to https://github.com/${TARGET_REPO} (branch ${BRANCH})!"
+
+      - name: Publish Upstream Submission Template to Job Summary
+        env:
+          TARGET_REPO: ${{ steps.meta.outputs.target_repo }}
+          BRANCH: ${{ steps.meta.outputs.branch }}
+          UPSTREAM_ORG: ${{ steps.meta.outputs.upstream_org }}
+          UPSTREAM_NAME: ${{ steps.meta.outputs.upstream_name }}
+          BUILD_TARGET: ${{ steps.meta.outputs.build_target }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          VENDOR: ${{ inputs.vendor }}
+          CODENAME: ${{ inputs.codename }}
+          MAINTAINER: ${{ steps.meta.outputs.maintainer }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Verified Device Tree Ready for ${UPSTREAM_NAME}
+
+          - **Device:** \`${VENDOR}/${CODENAME}\`
+          - **Repository:** https://github.com/${TARGET_REPO} (Branch: \`${BRANCH}\`)
+          - **Auto-pushed:** \`${PUSHED:-false}\`
+          - **Upstream Org:** ${UPSTREAM_ORG}
+
+          ### Copy-Paste Upstream Submission Template
+
+          \`\`\`markdown
+          ### Device Tree Submission: ${VENDOR}/${CODENAME} (${UPSTREAM_NAME})
+
+          - **Repository:** https://github.com/${TARGET_REPO}
+          - **Branch:** \`${BRANCH}\`
+          - **Build Target:** \`${BUILD_TARGET}\`
+          - **Maintainer:** ${MAINTAINER}
+          - **Hardware Verification:**
+            - Boot into Recovery: ${{ inputs.verified_boot }}
+            - Touchscreen: ${{ inputs.verified_touch }}
+            - ADB / Sideload: ${{ inputs.verified_adb }}
+            - Flashing: ${{ inputs.verified_flashing }}
+            - FBE /data Decryption: ${{ inputs.verified_fbe_decrypt }}
+
+          Generated, live-patched, and hardware-verified via [ANI-DeviceTree-Forge](https://github.com/Miustone/ANI-DeviceTree-Forge).
+          \`\`\`
+          EOF

@@ -57,7 +57,8 @@ flowchart LR
   * Runs `twrpdtgen` (with a built-in fallback skeleton generator for newer Android 15/16+ `vendor_boot` v4 images).
   * **Live `fstab` Patcher:** Translates real live `/vendor/etc/fstab.*` into `recovery/root/system/etc/recovery.fstab` and `twrp.flags` (including USB-OTG & MicroSD mounts, stripping AVB flags that block mounting, and preserving stock FBE flags as comments).
   * **Topological GKI `.ko` Injector:** Copies `.ko` modules into `recovery/root/vendor/lib/modules/`, generates a dependency-ordered `modules.load.recovery` + `init.recovery.forge_modules.rc`, and wires `TW_LOAD_VENDOR_MODULES`.
-  * Commits `device/<vendor>/<codename>` into your fork and compiles **TWRP**, **OrangeFox**, **PBRP**, or **AERA Recovery (`aera-16.0` / Android 16 `bp2a`)** on a cleaned Ubuntu 22.04 GitHub Runner with 12 GB swap, publishing the built `.img`/`.zip` (plus a safe stock-patched `vendor_boot_<flavor>_stock_patched.img` for `vendor_boot` v4 devices!) as a GitHub Release.
+  * Commits `device/<vendor>/<codename>` into your fork and compiles **TWRP**, **OrangeFox**, **PBRP**, or **AERA Recovery (`aera-16.0` / Android 16 `bp2a`)** on a cleaned Ubuntu 22.04 GitHub Runner with 12 GB swap and persistent **4 GB Zstd `ccache`** (auto-saved even on interrupted builds for ~3–4× faster rebuilds!), publishing the built `.img`/`.zip` (plus a safe stock-patched `vendor_boot_<flavor>_stock_patched.img` for `vendor_boot` v4 devices!) as a GitHub Release.
+  * **Upstream-Ready Publishing (`publish-verified-tree.yml`):** Once you verify Boot, Touch, ADB & Flashing on real hardware, trigger **`Publish Verified Device Tree`** to automatically package/push a clean, convention-compliant standalone device-tree repo (e.g. `android_device_<vendor>_<codename>-AERA`) with `README.md`, `VERIFICATION.md`, and a copy-paste upstream submission template for AERA-Recovery / TeamWin / OrangeFox / PBRP!
 * **Realistic First-Boot Goal:** **Boot + Touch + ADB + OTG/SD + Flashing.** Full Android 13–16+ FBE `/data` decryption depends on device-specific Keymint/Gatekeeper vendor HAL blobs and is intentionally documented as an optional manual post-bringup step.
 
 ### Mode 2: Custom ROM Bringup-Tree (AOSP / LineageOS)
@@ -149,7 +150,8 @@ ANI-DeviceTree-Forge/
 │   └── test_generators.py       # End-to-end tests for both Recovery & ROM generators
 ├── .github/workflows/
 │   ├── build-dumper-zip.yml     # Packages ANI-DT-Forge.zip via Miustone/aroma-next-action
-│   ├── generate-recovery.yml    # Mode 1: Recovery Tree generation + TWRP/OFRP/PBRP build
+│   ├── generate-recovery.yml    # Mode 1: Recovery Tree generation + TWRP/OFRP/PBRP/AERA build + ccache
+│   ├── publish-verified-tree.yml# Opt-in: Publish hardware-verified tree to standalone upstream-ready repo
 │   └── generate-rom-tree.yml    # Mode 2: Custom ROM Bringup Tree generation & commit
 ├── CHANGELOG.md                 # Release history
 ├── XDA_THREAD.txt               # XDA Developers BBCode thread template

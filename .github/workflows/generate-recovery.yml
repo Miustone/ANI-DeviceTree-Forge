@@ -49,6 +49,11 @@ on:
         required: false
         type: boolean
         default: true
+      use_ccache:
+        description: 'Enable persistent GitHub Actions ccache (4 GB Zstd, saved even on build errors)'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -318,6 +323,16 @@ jobs:
           name: stock-vendor-boot-${{ needs.generate-tree.outputs.codename }}
           path: /tmp/forge_stock
 
+      - name: Restore ccache for faster C/C++ rebuilds
+        if: inputs.use_ccache == true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-
+            ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-
+
       - name: Compile Recovery Image
         id: compile
         shell: bash
@@ -331,11 +346,24 @@ jobs:
           AB_DEVICE: ${{ needs.generate-tree.outputs.ab_device }}
           VIRTUAL_AB: ${{ needs.generate-tree.outputs.virtual_ab }}
           MAINTAINER: ${{ inputs.maintainer }}
+          ENABLE_CCACHE: ${{ inputs.use_ccache }}
         run: |
           cd "$SRC_DIR"
           TARGET="$DETECTED_TARGET"
           [ "$TARGET_OVERRIDE" != "auto" ] && TARGET="$TARGET_OVERRIDE"
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+          if [ "$ENABLE_CCACHE" = "true" ]; then
+            mkdir -p "$HOME/.ccache"
+            export USE_CCACHE=1
+            export CCACHE_EXEC=/usr/bin/ccache
+            export CCACHE_DIR="$HOME/.ccache"
+            export CCACHE_COMPRESS=1
+            export CCACHE_COMPRESSLEVEL=6
+            ccache -M 4G
+            ccache -z
+            echo "[forge] ccache enabled (max 4G, Zstd compression)."
+          fi
 
           set +e
           source build/envsetup.sh
@@ -412,6 +440,18 @@ jobs:
 
           cp -f "$SRC_DIR/${{ needs.generate-tree.outputs.device_path }}/FORGE_REPORT.md" "$HOME/forge_release/" 2>/dev/null || true
           ls -lh "$HOME/forge_release"
+          if [ "$ENABLE_CCACHE" = "true" ]; then
+            echo "[forge] ccache statistics:"
+            ccache -s || true
+          fi
+
+      - name: Save ccache (even if compilation stopped early)
+        if: always() && inputs.use_ccache == true && steps.sync.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ inputs.recovery_flavor }}-${{ steps.sync.outputs.branch }}-${{ needs.generate-tree.outputs.codename }}-${{ github.run_id }}
 
       - name: Upload Built Recovery Artifacts
         uses: actions/upload-artifact@v4
