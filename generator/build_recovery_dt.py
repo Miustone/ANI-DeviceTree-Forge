@@ -1164,7 +1164,7 @@ on property:sys.usb.controller=dummy_udc.0
                     "    start aera-usb-ensure",
                     "",
                     "# Re-trigger ConfigFS ADB once Type-C/UDC finishes binding if early on-fs adbd raced",
-                    'service aera-usb-ensure /system/bin/sh -c "sleep 5; if [ \\"$(getprop sys.usb.state)\\" != \\"adb\\" ] && [ \\"$(getprop sys.usb.state)\\" != \\"mtp,adb\\" ]; then setprop sys.usb.config none; sleep 1; setprop sys.usb.config adb; fi"',
+                    'service aera-usb-ensure /system/bin/sh -c "sleep 5; s=$(getprop sys.usb.state); if [ x$s != xadb ] && [ x$s != xmtp,adb ]; then setprop sys.usb.config none; sleep 1; setprop sys.usb.config adb; fi"',
                     "    disabled",
                     "    oneshot",
                     "    user root",
