@@ -520,9 +520,9 @@ PRODUCT_MANUFACTURER := {dev.vendor}
         rec_target_flags = "BOARD_USES_RECOVERY_AS_BOOT := true"
     elif build_target == "vendorboot":
         rec_target_flags = (
-            "BOARD_USES_RECOVERY_AS_BOOT := true\n"
             "BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true\n"
             "BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true\n"
+            "BOARD_RAMDISK_USE_LZ4 := true\n"
             f"BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := {vboot_sz}"
         )
     else:
@@ -537,8 +537,11 @@ PRODUCT_MANUFACTURER := {dev.vendor}
 
     cmdline_block = ""
     if vboot_hdr and vboot_hdr.cmdline:
-        safe_cmd = vboot_hdr.cmdline.replace('"', '\\"')
-        cmdline_block = f"BOARD_KERNEL_CMDLINE := {safe_cmd}\n"
+        # Strip quoted key="val with spaces" tokens (e.g. dyndbg="...") that break Make/mkbootimg shell quoting
+        clean_cmd = re.sub(r'\S+="[^"]*"', "", vboot_hdr.cmdline)
+        clean_cmd = re.sub(r"\s+", " ", clean_cmd).strip()
+        if clean_cmd:
+            cmdline_block = f"BOARD_KERNEL_CMDLINE := {clean_cmd}\n"
 
     super_block = ""
     if layout.dynamic_partitions and layout.super_size > 0:
@@ -807,9 +810,9 @@ def patch_recovery_tree(
         if build_target == "vendorboot":
             patch_lines.extend(
                 [
-                    "BOARD_USES_RECOVERY_AS_BOOT := true",
                     "BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true",
                     "BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true",
+                    "BOARD_RAMDISK_USE_LZ4 := true",
                 ]
             )
         if is_exynos_tensor:
