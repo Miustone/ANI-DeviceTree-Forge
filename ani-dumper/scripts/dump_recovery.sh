@@ -106,11 +106,11 @@ _forge_collect_gki_modules() {
       done < "$mlr"
     done
 
-    # B) Match loaded modules against touch, display, panel, input, haptics, USB & bus patterns
+    # B) Match loaded modules against touch, display, panel, input, haptics, USB, Wi-Fi & bus patterns
     if [ -s "$loaded_list" ]; then
-      grep -iE '(touch|ts_|_ts$|tp_|_tp$|goodix|gt9|gt1|focaltech|focal_touch|ft5|ft8|fts|novatek|nt36|synaptics|syna|s390|himax|hx83|ilitek|ili9|sec_ts|sec_touch|goog_touch|fps_touch|xiaomi_touch|oplus_bsp_tp|oneplus|xiaomi_disp|panel|gs_panel|display|drm|exynos_drm|msm_drm|mi_disp|mtk_disp|dsi|backlight|bl_|i2c|spi_|gpio|pinctrl|pmic|regulator|phy|dwc3|usb|typec|tcpc|extcon|battery|charger|haptic|vibrator|aw86|cs40l26|cl_dsp|input|key|hall|fingerprint)' \
+      grep -iE '(touch|ts_|_ts$|tp_|_tp$|goodix|gt9|gt1|focaltech|focal_touch|ft5|ft8|fts|novatek|nt36|synaptics|syna|s390|himax|hx83|ilitek|ili9|sec_ts|sec_touch|goog_touch|fps_touch|xiaomi_touch|oplus_bsp_tp|oneplus|xiaomi_disp|panel|gs_panel|display|drm|exynos_drm|msm_drm|mi_disp|mtk_disp|dsi|backlight|bl_|i2c|spi_|gpio|pinctrl|pmic|regulator|phy|dwc3|usb|typec|tcpc|extcon|battery|charger|haptic|vibrator|aw86|cs40l26|cl_dsp|input|key|hall|fingerprint|bcmdhd|cfg80211|mac80211|qca_cld3|cnss|wlan|wcn|mt76)' \
         "$loaded_list" \
-        | grep -ivE '(audio|snd_soc|cam|camera|sensor|modem|wlan|wifi|bcmdhd|cnss|bluetooth|bt_|nfc|uwb|dw3000|mcps|mali|gxp|lwis|bigwave|unit_test|kutf|sample_test|usbnet|usbserial|ppp|l2tp|slhc|mii)' \
+        | grep -ivE '(audio|snd_soc|cam|camera|sensor|modem|bluetooth|bt_|nfc|uwb|dw3000|mcps|mali|gxp|lwis|bigwave|unit_test|kutf|sample_test|usbnet|usbserial|ppp|l2tp|slhc|mii)' \
         >> "$seeds" 2>/dev/null || true
     fi
 
@@ -204,6 +204,72 @@ _forge_collect_gki_modules() {
   forge_print "- Collected $copied kernel module(s) (.ko) + dependency metadata."
 }
 
+# Collect recovery-relevant Wi-Fi & haptic firmware blobs (size-capped) + hardware sysfs hints
+_forge_collect_recovery_extras() {
+  local dst_root="$1"
+  local fw_dst="$dst_root/wifi/firmware"
+  local wifi_etc="$dst_root/wifi/etc"
+  local extra_info="$dst_root/system_info/hardware_extras.txt"
+  local fw_copied=0
+  local fw_bytes=0
+  local max_bytes=16777216
+
+  mkdir -p "$fw_dst" "$wifi_etc" "$dst_root/system_info"
+
+  # 1. Capture live USB UDC controller, LTPO min_vrefresh sysfs path, and GPU/EGL hints
+  {
+    printf 'udc_list='
+    ls /sys/class/udc 2>/dev/null | tr '\n' ' '
+    printf '\n'
+    local vr
+    for vr in /sys/devices/platform/*/primary-panel/min_vrefresh /sys/devices/platform/*/*/min_vrefresh /sys/class/drm/*/min_vrefresh; do
+      if [ -e "$vr" ]; then
+        printf 'min_vrefresh_path=%s\n' "$vr"
+        break
+      fi
+    done
+    local egl_so
+    for egl_so in /vendor/lib64/egl/*.so /vendor/lib64/hw/mapper.*.so; do
+      [ -f "$egl_so" ] && printf 'gpu_blob=%s\n' "$egl_so"
+    done
+  } > "$extra_info" 2>/dev/null || true
+
+  # 2. Copy Wi-Fi & haptic firmware blobs (Broadcom bcmdhd, Qualcomm WCNSS/bdwlan, CS40L26 haptics)
+  local src_dir f bn sz
+  for src_dir in /vendor/firmware /vendor/firmware_mnt/image /vendor/etc/wifi /odm/etc/wifi; do
+    [ -d "$src_dir" ] || continue
+    for f in \
+      "$src_dir"/fw_bcmdhd* \
+      "$src_dir"/bcmdhd* \
+      "$src_dir"/nvram* \
+      "$src_dir"/clm* \
+      "$src_dir"/WCNSS* \
+      "$src_dir"/bdwlan* \
+      "$src_dir"/cs40l26*; do
+      [ -f "$f" ] || continue
+      bn="$(basename "$f")"
+      [ -f "$fw_dst/$bn" ] && continue
+      sz="$(wc -c < "$f" 2>/dev/null || echo 0)"
+      [ $((fw_bytes + sz)) -gt "$max_bytes" ] && continue
+      if cp -f "$f" "$fw_dst/$bn" 2>/dev/null; then
+        fw_bytes=$((fw_bytes + sz))
+        fw_copied=$((fw_copied + 1))
+      fi
+    done
+  done
+
+  # 3. Copy stock wpa_supplicant.conf if present
+  local wc_file
+  for wc_file in /vendor/etc/wifi/wpa_supplicant.conf /odm/etc/wifi/wpa_supplicant.conf; do
+    if [ -f "$wc_file" ]; then
+      cp -f "$wc_file" "$wifi_etc/wpa_supplicant.conf" 2>/dev/null || true
+      break
+    fi
+  done
+
+  forge_print "- Collected $fw_copied Wi-Fi/haptic firmware blob(s) + UDC/display hints."
+}
+
 forge_run_recovery_dump() {
   local stage="${TMPDIR:-/dev/tmp}/forge_recovery_${FORGE_CODENAME}"
   rm -rf "$stage"
@@ -295,9 +361,10 @@ forge_run_recovery_dump() {
   forge_collect_display_info "$stage/system_info/display.txt"
   forge_collect_partition_table "$stage/partitions.json" "$stage/system_info/lpdump.txt"
 
-  # GKI Touch & Display kernel modules (.ko)
-  forge_progress 0.65 "Collecting GKI touch & display .ko kernel modules..."
+  # GKI Touch, Display & Wi-Fi kernel modules (.ko) + firmware/hardware hints
+  forge_progress 0.65 "Collecting GKI touch, display & Wi-Fi .ko modules + firmware..."
   _forge_collect_gki_modules "$stage"
+  _forge_collect_recovery_extras "$stage"
 
   # Write manifest.json
   local ts_utc

@@ -16,6 +16,7 @@ then applies ANI-DeviceTree-Forge's post-processing patches:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import re
 import shutil
@@ -26,7 +27,7 @@ import tempfile
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
@@ -116,6 +117,129 @@ def parse_vendor_boot_header(img_path: Optional[Path]) -> Optional[VendorBootHea
         dtb_bytes=dtb_bytes,
         bootconfig_bytes=bc_bytes,
     )
+
+
+def _decompress_lz4_legacy(buf: bytes) -> bytes:
+    """Pure-Python decompressor for Android kernel LZ4 legacy streams (magic 0x184C2102)."""
+    pos = 0
+    n = len(buf)
+    out = bytearray()
+    while pos + 4 <= n:
+        if struct.unpack_from("<I", buf, pos)[0] != 0x184C2102:
+            break
+        pos += 4
+        while pos + 4 <= n:
+            blk_sz = struct.unpack_from("<I", buf, pos)[0]
+            if blk_sz == 0x184C2102:
+                break
+            pos += 4
+            end = min(pos + blk_sz, n)
+            while pos < end:
+                token = buf[pos]
+                pos += 1
+                lit_len = token >> 4
+                if lit_len == 15:
+                    while pos < end:
+                        b = buf[pos]
+                        pos += 1
+                        lit_len += b
+                        if b != 255:
+                            break
+                out.extend(buf[pos : pos + lit_len])
+                pos += lit_len
+                if pos >= end:
+                    break
+                if pos + 2 > end:
+                    break
+                offset = struct.unpack_from("<H", buf, pos)[0]
+                pos += 2
+                if offset == 0 or offset > len(out):
+                    return bytes(out)
+                match_len = (token & 0x0F) + 4
+                if (token & 0x0F) == 15:
+                    while pos < end:
+                        b = buf[pos]
+                        pos += 1
+                        match_len += b
+                        if b != 255:
+                            break
+                start = len(out) - offset
+                if offset >= match_len:
+                    out.extend(out[start : start + match_len])
+                else:
+                    for i in range(match_len):
+                        out.append(out[start + i])
+            if pos + 4 <= n and struct.unpack_from("<I", buf, pos)[0] == 0x184C2102:
+                break
+    return bytes(out)
+
+
+def extract_first_stage_modules(vkb_path: Optional[Path]) -> Set[str]:
+    """
+    Parse vendor_kernel_boot.img (VNDRBOOT v3/v4) and return normalized names of `.ko`
+    modules already loaded in first-stage boot so we avoid redundant bloat in recovery.cpio.
+    """
+    mods: Set[str] = set()
+    if vkb_path is None or not vkb_path.is_file():
+        return mods
+    try:
+        data = vkb_path.read_bytes()
+    except OSError:
+        return mods
+    if len(data) < 2112 or data[:8] != b"VNDRBOOT":
+        return mods
+
+    hdr_ver, page_size, _, _, vram_size = struct.unpack_from("<5I", data, 8)
+    header_size, _ = struct.unpack_from("<2I", data, 2096)
+    if page_size not in (2048, 4096, 8192, 16384):
+        page_size = 4096
+    if header_size == 0:
+        header_size = 2128 if hdr_ver >= 4 else 2112
+    off_ramdisk = _align_up(header_size, page_size)
+    if vram_size == 0 or off_ramdisk + vram_size > len(data):
+        return mods
+    vram = data[off_ramdisk : off_ramdisk + vram_size]
+
+    cpio = b""
+    if vram[:4] == b"\x02\x21\x4c\x18":
+        cpio = _decompress_lz4_legacy(vram)
+    elif vram[:2] == b"\x1f\x8b":
+        try:
+            cpio = gzip.decompress(vram)
+        except OSError:
+            cpio = b""
+    elif vram[:6] == b"070701":
+        cpio = vram
+
+    pos = 0
+    clen = len(cpio)
+    while pos + 110 <= clen and cpio[pos : pos + 6] == b"070701":
+        try:
+            namesize = int(cpio[pos + 94 : pos + 102], 16)
+            filesize = int(cpio[pos + 54 : pos + 62], 16)
+        except ValueError:
+            break
+        name = cpio[pos + 110 : pos + 110 + max(0, namesize - 1)].decode("utf-8", "replace")
+        data_start = (pos + 110 + namesize + 3) & ~3
+        if name == "TRAILER!!!":
+            break
+        if re.search(r"\.ko(\.[a-z0-9]+)*$", name):
+            mods.add(_norm_mod(name))
+        pos = (data_start + filesize + 3) & ~3
+    return mods
+
+
+def parse_hardware_extras(dump_dir: Path) -> Dict[str, str]:
+    """Read optional system_info/hardware_extras.txt emitted by dump_recovery.sh v1.3+."""
+    res: Dict[str, str] = {}
+    p = dump_dir / "system_info" / "hardware_extras.txt"
+    if not p.is_file():
+        return res
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            res[k.strip()] = v.strip()
+    return res
 
 
 def detect_primary_image(dump_dir: Path, manifest: Dict, dev: DeviceIdentity) -> Tuple[Optional[Path], str]:
@@ -660,25 +784,45 @@ def patch_recovery_tree(
     # Also keep legacy root copy if twrpdtgen references $(DEVICE_PATH)/recovery.fstab
     (dt_dir / "recovery.fstab").write_text(rec_fstab_text, encoding="utf-8")
 
-    # 2. Inject GKI Touch & Display .ko modules
+    # 2. Inject GKI Touch, Display & Wi-Fi .ko modules (deduplicating first-stage vendor_kernel_boot modules!)
+    first_stage_mods = extract_first_stage_modules(dump_dir / "images" / "vendor_kernel_boot.img")
+    hw_extras = parse_hardware_extras(dump_dir)
     ko_src_dir = dump_dir / "vendor_dlkm" / "modules"
     combined_dep = dump_dir / "vendor_dlkm" / "meta" / "combined_modules.dep"
     ordered_names: List[str] = []
+    boot_ko_names: List[str] = []
+    wifi_ko_names: List[str] = []
+    deduped_count = 0
+
+    wifi_ko_re = re.compile(r"^(cfg80211|mac80211|bcmdhd|qca_cld3|cnss|wlan|wcn|mt76)", re.IGNORECASE)
 
     if ko_src_dir.is_dir():
-        ko_skip_re = re.compile(r"^(usbnet|usbserial|ppp_generic|pppox|l2tp_|slhc|mii)\b", re.IGNORECASE)
-        ko_files = sorted(
+        ko_skip_re = re.compile(r"^(usbnet|usbserial|ppp_generic|pppox|l2tp_|slhc|mii)", re.IGNORECASE)
+        all_ko_files = sorted(
             p for p in ko_src_dir.iterdir()
             if p.is_file()
             and re.search(r"\.ko(\.[a-z0-9]+)*$", p.name)
             and not ko_skip_re.search(p.name)
         )
+        ko_files: List[Path] = []
+        for p in all_ko_files:
+            if _norm_mod(p.name) in first_stage_mods:
+                deduped_count += 1
+                continue
+            ko_files.append(p)
+        if deduped_count:
+            print(f"[forge] Deduplicated {deduped_count} first-stage .ko module(s) already loaded by vendor_kernel_boot.img.")
+
         if ko_files:
             mod_dst.mkdir(parents=True, exist_ok=True)
             ordered = topological_sort_modules(ko_files, combined_dep)
             for kp in ordered:
                 shutil.copy2(kp, mod_dst / kp.name)
                 ordered_names.append(kp.name)
+                if wifi_ko_re.search(kp.name):
+                    wifi_ko_names.append(kp.name)
+                else:
+                    boot_ko_names.append(kp.name)
 
             # Copy modules.dep / modules.alias if present
             if combined_dep.is_file() and combined_dep.stat().st_size > 0:
@@ -693,18 +837,30 @@ def patch_recovery_tree(
                 encoding="utf-8",
             )
 
-            # Write init.recovery.forge_modules.rc so recovery loads touch/display .ko on boot
-            rc_lines = [
-                "# Auto-generated by ANI-DeviceTree-Forge — GKI Touch & Display Module Loader",
-                "on boot",
-            ]
-            for name in ordered_names:
-                rc_lines.append(f"    insmod /vendor/lib/modules/{name}")
-            rc_lines.append("    setprop twrp.modules.loaded true")
-            (init_dir / "init.recovery.forge_modules.rc").write_text(
-                "\n".join(rc_lines) + "\n",
-                encoding="utf-8",
-            )
+            # Write init.recovery.forge_modules.rc for non-Wi-Fi touch/display/haptics .ko
+            if boot_ko_names:
+                rc_lines = [
+                    "# Auto-generated by ANI-DeviceTree-Forge — GKI Touch, Display & Haptics Module Loader",
+                    "on boot",
+                ]
+                for name in boot_ko_names:
+                    rc_lines.append(f"    insmod /vendor/lib/modules/{name}")
+                rc_lines.append("    setprop twrp.modules.loaded true")
+                (init_dir / "init.recovery.forge_modules.rc").write_text(
+                    "\n".join(rc_lines) + "\n",
+                    encoding="utf-8",
+                )
+
+    # 2b. Copy dumped Wi-Fi & haptic firmware blobs into recovery/root/vendor/firmware/
+    fw_dst = dt_dir / "recovery" / "root" / "vendor" / "firmware"
+    fw_copied_names: List[str] = []
+    for fw_src_dir in (dump_dir / "wifi" / "firmware", dump_dir / "firmware"):
+        if fw_src_dir.is_dir():
+            for fp in sorted(fw_src_dir.iterdir()):
+                if fp.is_file():
+                    fw_dst.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(fp, fw_dst / fp.name)
+                    fw_copied_names.append(fp.name)
 
     # 3. Append ANI-DeviceTree-Forge tuning block to BoardConfig.mk
     bc_path = dt_dir / "BoardConfig.mk"
@@ -793,6 +949,9 @@ def patch_recovery_tree(
             "AERA_USE_LZ4_COMPRESSION := 1",
             "AERA_DISPLAY_FORMAT_FILESYSTEMS_DEBUG_INFO := 1",
             "AERA_WIPE_METADATA_AFTER_DATAFORMAT := 1",
+            "# Enable AERA WLAN stack (wpa_supplicant, wpa_cli, dhcptool, Wi-Fi UI & Wireless ADB)",
+            "AERA_ENABLE_WLAN := 1",
+            "OF_ENABLE_WLAN := 1",
         ]
         if dev.first_api_level >= 33:
             aera_mk_lines.append("AERA_USE_AIDL_BOOT_CONTROL := 1")
@@ -815,7 +974,7 @@ def patch_recovery_tree(
             encoding="utf-8",
         )
 
-        # Generate ConfigFS init.recovery.usb.rc when sys.usb.controller is known from live device props
+        # Resolve live USB UDC controller (props first, then dumped /sys/class/udc fallback)
         usb_ctrl = ""
         if props:
             usb_ctrl = (
@@ -823,76 +982,94 @@ def patch_recovery_tree(
                 or props.get("ro.boot.usbcontroller")
                 or ""
             ).strip()
+        if not usb_ctrl and hw_extras.get("udc_list"):
+            usb_ctrl = hw_extras["udc_list"].split()[0].strip()
+
+        rec_root = dt_dir / "recovery" / "root"
+        rec_root.mkdir(parents=True, exist_ok=True)
+
+        # Emit wpa_supplicant.conf (prefer dumped vendor config, else clean AERA default)
+        wifi_etc_dst = rec_root / "vendor" / "etc" / "wifi"
+        wifi_etc_dst.mkdir(parents=True, exist_ok=True)
+        dumped_wpa_conf = dump_dir / "wifi" / "etc" / "wpa_supplicant.conf"
+        if dumped_wpa_conf.is_file() and dumped_wpa_conf.stat().st_size > 0:
+            shutil.copy2(dumped_wpa_conf, wifi_etc_dst / "wpa_supplicant.conf")
+        else:
+            (wifi_etc_dst / "wpa_supplicant.conf").write_text(
+                "update_config=1\n"
+                "eapol_version=1\n"
+                "ap_scan=1\n"
+                "fast_reauth=1\n"
+                "pmf=1\n",
+                encoding="utf-8",
+            )
+
+        # Emit init.recovery.wifi.rc (loads Wi-Fi .ko stack in dep order + wpa_supplicant)
+        wifi_boot_lines = ["on boot"]
+        for wko in wifi_ko_names:
+            wifi_boot_lines.append(f"    insmod /vendor/lib/modules/{wko}")
+        wifi_boot_lines.append("    start aera-wlan-ready")
+        wifi_rc_text = "\n".join(wifi_boot_lines) + """
+
+on property:wifi.driver.ready=true
+    mkdir /tmp/recovery 0777 root root
+    mkdir /tmp/recovery/sockets 0777 root root
+    start wpa_supplicant
+
+on property:sys.aera.wlan.up=1 && property:wifi.driver.ready=true
+    setprop sys.aera.wlan.up 0
+    mkdir /tmp/recovery 0777 root root
+    mkdir /tmp/recovery/sockets 0777 root root
+    start wpa_supplicant
+
+service wpa_supplicant /system/bin/wpa_supplicant -Dnl80211 -iwlan0 -dd -O/tmp/recovery/sockets -c/vendor/etc/wifi/wpa_supplicant.conf
+    disabled
+    seclabel u:r:recovery:s0
+
+service aera-wlan-ready /system/bin/sh -c "until test -e /sys/class/net/wlan0; do sleep 1; done; setprop wifi.driver.ready true"
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:recovery:s0
+"""
+        (rec_root / "init.recovery.wifi.rc").write_text(wifi_rc_text, encoding="utf-8")
+
+        # Emit clean, non-conflicting ConfigFS init.recovery.usb.rc (harmonized with AERA's init.rc)
         if usb_ctrl:
-            rec_root = dt_dir / "recovery" / "root"
-            rec_root.mkdir(parents=True, exist_ok=True)
             (rec_root / "init.recovery.usb.rc").write_text(
                 f"""# Auto-generated ConfigFS USB ADB/MTP/Fastbootd setup by ANI-DeviceTree-Forge
 # Detected UDC controller: {usb_ctrl}
-
-on early-init
-    setprop sys.usb.configfs 1
-    setprop sys.usb.controller {usb_ctrl}
+# NOTE: AERA's /system/etc/init/hw/init.rc resets sys.usb.configfs=0 in on early-init,
+# then mounts /config + ffs.adb + ffs.fastboot in on fs when sys.usb.configfs=1.
+# init.recovery.{dev.codename}.rc sets sys.usb.configfs=1 in on init (before on fs).
 
 on fs
-    mkdir /config 0770 root root
-    mount configfs none /config
-    mkdir /config/usb_gadget/g1 0770 shell shell
-    write /config/usb_gadget/g1/idVendor 0x18D1
     write /config/usb_gadget/g1/bcdUSB 0x0200
     write /config/usb_gadget/g1/os_desc/use 1
     write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
     write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
-    mkdir /config/usb_gadget/g1/strings/0x409 0770 shell shell
-    write /config/usb_gadget/g1/strings/0x409/serialnumber ${{ro.serialno}}
-    write /config/usb_gadget/g1/strings/0x409/manufacturer ${{ro.product.manufacturer}}
-    write /config/usb_gadget/g1/strings/0x409/product ${{ro.product.model}}
-    mkdir /config/usb_gadget/g1/configs/b.1 0770 shell shell
-    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
-    write /config/usb_gadget/g1/configs/b.1/MaxPower 0x384
     symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
-    mkdir /config/usb_gadget/g1/functions/ffs.adb 0770 root root
     mkdir /config/usb_gadget/g1/functions/ffs.mtp 0770 root root
-    mkdir /config/usb_gadget/g1/functions/ffs.fastboot 0770 root root
-    mkdir /dev/usb-ffs 0775 shell system
-    mkdir /dev/usb-ffs/adb 0770 shell system
-    mkdir /dev/usb-ffs/mtp 0770 shell system
-    mkdir /dev/usb-ffs/fastboot 0770 shell system
-    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1
-    mount functionfs mtp /dev/usb-ffs/mtp uid=1024,gid=1024,rmode=0770,fmode=0660,no_disconnect=1
-    mount functionfs fastboot /dev/usb-ffs/fastboot uid=1000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1
+    mkdir /dev/usb-ffs/mtp 0770 mtp mtp
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
     setprop sys.usb.mtp.device_type 3
-    setprop sys.usb.mtp.batchcancel 1
+    setprop sys.usb.mtp.batchcancel true
     setprop sys.usb.configfs 1
     setprop sys.usb.controller {usb_ctrl}
-
-on boot
-    setprop sys.usb.configfs 1
-    setprop sys.usb.controller {usb_ctrl}
-    setprop sys.usb.config adb
 
 on property:sys.usb.config=none && property:sys.usb.configfs=1
-    write /config/usb_gadget/g1/UDC "none"
+    write /config/usb_gadget/g1/UDC ""
+    stop adbd
+    stop fastbootd
     setprop sys.usb.ffs.ready 0
+    setprop sys.usb.ffs.mtp.ready 0
     rm /config/usb_gadget/g1/configs/b.1/f1
     rm /config/usb_gadget/g1/configs/b.1/f2
     setprop sys.usb.state ${{sys.usb.config}}
 
 on property:init.svc.adbd=stopped
     setprop sys.usb.ffs.ready 0
-
-on property:sys.usb.config=adb && property:sys.usb.configfs=1
-    start adbd
-
-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    rm /config/usb_gadget/g1/configs/b.1/f2
-    write /config/usb_gadget/g1/idVendor 0x18D1
-    write /config/usb_gadget/g1/idProduct 0x4EE7
-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
-    setprop sys.usb.state ${{sys.usb.config}}
 
 on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
     start adbd
@@ -905,29 +1082,47 @@ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=mtp,adb && property:s
     write /config/usb_gadget/g1/idProduct 0x4EE2
     symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
-    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
+    write /config/usb_gadget/g1/UDC {usb_ctrl}
     setprop sys.usb.state ${{sys.usb.config}}
 
-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=sideload && property:sys.usb.configfs=1
-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    rm /config/usb_gadget/g1/configs/b.1/f2
-    write /config/usb_gadget/g1/idVendor 0x18D1
-    write /config/usb_gadget/g1/idProduct 0x4EE7
-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
-    setprop sys.usb.state ${{sys.usb.config}}
-
-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:sys.usb.configfs=1
-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    rm /config/usb_gadget/g1/configs/b.1/f2
-    write /config/usb_gadget/g1/idVendor 0x18D1
-    write /config/usb_gadget/g1/idProduct 0xD00D
-    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC ${{sys.usb.controller}}
-    setprop sys.usb.state ${{sys.usb.config}}
+on property:sys.usb.config=fastboot && property:sys.usb.configfs=1
+    setprop sys.usb.state fastboot
 """,
+                encoding="utf-8",
+            )
+
+        # Emit hardware init.recovery.<codename>.rc (+ <platform>.rc fallback stub)
+        min_vr_path = hw_extras.get("min_vrefresh_path", "").strip()
+        if not min_vr_path and is_exynos_tensor:
+            min_vr_path = "/sys/devices/platform/exynos-drm/primary-panel/min_vrefresh"
+
+        hw_rc_lines = [
+            f"# Auto-generated hardware recovery init for {dev.brand} {dev.model} ({dev.codename})",
+            "import /init.recovery.wifi.rc",
+            "",
+            "on init",
+        ]
+        if usb_ctrl:
+            hw_rc_lines.append("    setprop sys.usb.configfs 1")
+            hw_rc_lines.append(f"    setprop sys.usb.controller {usb_ctrl}")
+            if "dwc3" in usb_ctrl.lower() or is_exynos_tensor:
+                hw_rc_lines.append(f"    wait /sys/class/udc/{usb_ctrl} 5")
+                hw_rc_lines.append(f"    write /sys/class/udc/{usb_ctrl}/device/../mode peripheral")
+        hw_rc_lines.extend(["", "on boot"])
+        if min_vr_path:
+            hw_rc_lines.append("    # Unclamp LTPO OLED minimum refresh rate so AERA UI runs smoothly")
+            hw_rc_lines.append(f"    write {min_vr_path} 120")
+        if usb_ctrl and ("dwc3" in usb_ctrl.lower() or is_exynos_tensor):
+            hw_rc_lines.append(f"    write /sys/class/udc/{usb_ctrl}/device/../mode peripheral")
+
+        (rec_root / f"init.recovery.{dev.codename}.rc").write_text(
+            "\n".join(hw_rc_lines) + "\n",
+            encoding="utf-8",
+        )
+        if dev.platform and dev.platform != dev.codename and dev.platform != "unknown":
+            (rec_root / f"init.recovery.{dev.platform}.rc").write_text(
+                f"# Platform fallback stub when kernel sets ro.hardware={dev.platform}\n"
+                f"import /init.recovery.{dev.codename}.rc\n",
                 encoding="utf-8",
             )
 
@@ -962,6 +1157,14 @@ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:
                 "VENDOR_SECURITY_PATCH := 2099-12-31",
             ]
         )
+        if usb_ctrl:
+            patch_lines.extend(
+                [
+                    "# Use device ConfigFS init.recovery.usb.rc instead of legacy android_usb default",
+                    "AERA_EXCLUDE_DEFAULT_USB_INIT := true",
+                    "TW_EXCLUDE_DEFAULT_USB_INIT := true",
+                ]
+            )
         if build_target == "vendorboot":
             patch_lines.extend(
                 [

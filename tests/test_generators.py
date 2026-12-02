@@ -387,12 +387,28 @@ class TestForgeGenerators(unittest.TestCase):
             struct.pack_into("<2I", vboot_hdr, 2096, 2128, 0)
             struct.pack_into("<4I", vboot_hdr, 2112, 0, 0, 0, 0)
 
-            # vendor_kernel_boot v4 carrying the DTB
-            vkb_hdr = bytearray(4096 + 2048)
+            # vendor_kernel_boot v4 carrying a first-stage CPIO (exynos-drm.ko) + DTB
+            def _cpio_entry(fname: str, payload: bytes) -> bytes:
+                nb = fname.encode() + b"\x00"
+                hdr = (
+                    "070701"
+                    + f"{0:08x}{0o100644:08x}{0:08x}{0:08x}{1:08x}{0:08x}{len(payload):08x}"
+                    f"{0:08x}{0:08x}{0:08x}{0:08x}{len(nb):08x}{0:08x}"
+                ).encode()
+                rec = hdr + nb
+                rec += b"\x00" * ((4 - len(rec) % 4) % 4)
+                rec += payload
+                rec += b"\x00" * ((4 - len(rec) % 4) % 4)
+                return rec
+
+            vkb_cpio = _cpio_entry("lib/modules/exynos-drm.ko", b"\x7fELFdrm") + _cpio_entry("TRAILER!!!", b"")
+            vkb_ram_aligned = ((len(vkb_cpio) + 2047) // 2048) * 2048
+            vkb_hdr = bytearray(4096 + vkb_ram_aligned + 2048)
             vkb_hdr[0:8] = b"VNDRBOOT"
-            struct.pack_into("<5I", vkb_hdr, 8, 4, 2048, 0, 0, 0)
+            struct.pack_into("<5I", vkb_hdr, 8, 4, 2048, 0, 0, len(vkb_cpio))
             struct.pack_into("<2I", vkb_hdr, 2096, 2128, 16)
-            vkb_hdr[4096 : 4096 + 16] = b"\xd0\x0d\xfe\xed" + b"\x00" * 12
+            vkb_hdr[4096 : 4096 + len(vkb_cpio)] = vkb_cpio
+            vkb_hdr[4096 + vkb_ram_aligned : 4096 + vkb_ram_aligned + 16] = b"\xd0\x0d\xfe\xed" + b"\x00" * 12
 
             manifest = {
                 "schema_version": 1,
@@ -460,9 +476,13 @@ class TestForgeGenerators(unittest.TestCase):
                 zf.writestr("fstab/vendor__etc__fstab.gs201", "/dev/block/by-name/userdata /data f2fs noatime wait,fileencryption=::inlinecrypt_optimized\n")
                 zf.writestr("system_info/display.txt", display)
                 zf.writestr("system_info/input_devices.txt", 'N: Name="synaptics_tcm_touch"\nN: Name="cs40l26_input"\n')
-                zf.writestr("vendor_dlkm/meta/combined_modules.dep", "syna_touch.ko: goog_touch_interface.ko\ngoog_touch_interface.ko:\n")
+                zf.writestr("vendor_dlkm/meta/combined_modules.dep", "syna_touch.ko: goog_touch_interface.ko\ngoog_touch_interface.ko:\nbcmdhd4389.ko: cfg80211.ko\ncfg80211.ko:\n")
                 zf.writestr("vendor_dlkm/modules/syna_touch.ko", b"\x7fELFsyna")
                 zf.writestr("vendor_dlkm/modules/goog_touch_interface.ko", b"\x7fELFgti")
+                zf.writestr("vendor_dlkm/modules/exynos-drm.ko", b"\x7fELFdrm_dup")
+                zf.writestr("vendor_dlkm/modules/cfg80211.ko", b"\x7fELFcfg")
+                zf.writestr("vendor_dlkm/modules/bcmdhd4389.ko", b"\x7fELFbcm")
+                zf.writestr("wifi/firmware/fw_bcmdhd.bin", b"FAKE_WIFI_FW")
                 zf.writestr("images/vendor_boot.img", bytes(vboot_hdr))
                 zf.writestr("images/vendor_kernel_boot.img", bytes(vkb_hdr))
 
@@ -499,9 +519,25 @@ class TestForgeGenerators(unittest.TestCase):
             self.assertIn("AERA_SCREEN_H := 2340", aera_mk)
             self.assertIn("AERA_STATUS_H := 141", aera_mk)
             self.assertIn("AERA_USE_AIDL_BOOT_CONTROL := 1", aera_mk)
+            self.assertIn("AERA_ENABLE_WLAN := 1", aera_mk)
             self.assertTrue((dt / "recovery" / "root" / "init.recovery.usb.rc").is_file())
             usb_rc = (dt / "recovery" / "root" / "init.recovery.usb.rc").read_text(encoding="utf-8")
             self.assertIn("11210000.dwc3", usb_rc)
+            self.assertIn('write /config/usb_gadget/g1/UDC ""', usb_rc)
+            self.assertNotIn("\non early-init\n", usb_rc)
+            hw_rc = (dt / "recovery" / "root" / "init.recovery.cheetah.rc").read_text(encoding="utf-8")
+            self.assertIn("import /init.recovery.wifi.rc", hw_rc)
+            self.assertIn("setprop sys.usb.configfs 1", hw_rc)
+            self.assertIn("min_vrefresh 120", hw_rc)
+            self.assertTrue((dt / "recovery" / "root" / "init.recovery.gs201.rc").is_file())
+            wifi_rc = (dt / "recovery" / "root" / "init.recovery.wifi.rc").read_text(encoding="utf-8")
+            self.assertIn("insmod /vendor/lib/modules/cfg80211.ko", wifi_rc)
+            self.assertIn("insmod /vendor/lib/modules/bcmdhd4389.ko", wifi_rc)
+            self.assertIn("wpa_supplicant", wifi_rc)
+            self.assertTrue((dt / "recovery" / "root" / "vendor" / "etc" / "wifi" / "wpa_supplicant.conf").is_file())
+            self.assertTrue((dt / "recovery" / "root" / "vendor" / "firmware" / "fw_bcmdhd.bin").is_file())
+            # Verify first-stage vendor_kernel_boot .ko (exynos-drm.ko) was deduplicated
+            self.assertFalse((dt / "recovery" / "root" / "vendor" / "lib" / "modules" / "exynos-drm.ko").exists())
             dev_mk = (dt / "device.mk").read_text(encoding="utf-8")
             self.assertIn("libincfs", dev_mk)
             self.assertIn("task_profiles.json", dev_mk)
@@ -514,7 +550,11 @@ class TestForgeGenerators(unittest.TestCase):
             self.assertIn("TW_SUPPORT_INPUT_FF_HAPTICS := true", bc)
             self.assertIn("BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true", bc)
             self.assertIn("TARGET_COPY_OUT_VENDOR := vendor", bc)
-            self.assertIn('AERA_LOAD_VENDOR_MODULES := "goog_touch_interface.ko syna_touch.ko"', bc)
+            self.assertIn("AERA_EXCLUDE_DEFAULT_USB_INIT := true", bc)
+            self.assertIn("TW_EXCLUDE_DEFAULT_USB_INIT := true", bc)
+            self.assertIn("goog_touch_interface.ko", bc)
+            self.assertIn("syna_touch.ko", bc)
+            self.assertNotIn("exynos-drm.ko", bc)
 
             twrp_mk = (dt / "twrp_cheetah.mk").read_text(encoding="utf-8")
             self.assertIn("core_64_bit_only.mk", twrp_mk)
