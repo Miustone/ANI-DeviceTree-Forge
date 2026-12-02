@@ -365,6 +365,7 @@ jobs:
           VIRTUAL_AB: ${{ needs.generate-tree.outputs.virtual_ab }}
           MAINTAINER: ${{ inputs.maintainer }}
           ENABLE_CCACHE: ${{ inputs.use_ccache }}
+          ENABLE_FBE: ${{ inputs.enable_fbe }}
         run: |
           cd "$SRC_DIR"
           TARGET="$DETECTED_TARGET"
@@ -413,13 +414,93 @@ jobs:
             export OF_NO_TREBLE_COMPATIBILITY_CHECK=1
           fi
 
+          if [ "$FLAVOR" = "aera" ] && [ "$ENABLE_FBE" = "true" ] && [ -f "$SRC_DIR/system/core/trusty/storage/proxy/Android.bp" ]; then
+            echo "[forge] Wiring AOSP 16 recovery-native storageproxyd_recovery (no IVold / no SystemSuspend)..."
+            SP_DIR="$SRC_DIR/system/core/trusty/storage/proxy"
+            mkdir -p "$SP_DIR/stub_include/hardware_legacy"
+            cat > "$SP_DIR/stub_include/hardware_legacy/power.h" <<'EOF'
+          #pragma once
+          #define PARTIAL_WAKE_LOCK 1
+          int acquire_wake_lock(int lock, const char* id);
+          int release_wake_lock(const char* id);
+          EOF
+            cat > "$SP_DIR/wakelock_stub.c" <<'EOF'
+          #include <hardware_legacy/power.h>
+          int acquire_wake_lock(int lock, const char* id) { (void)lock; (void)id; return 0; }
+          int release_wake_lock(const char* id) { (void)id; return 0; }
+          EOF
+            if ! grep -q 'name: "storageproxyd_recovery"' "$SP_DIR/Android.bp"; then
+              cat >> "$SP_DIR/Android.bp" <<'EOF'
+
+          cc_binary {
+              name: "storageproxyd_recovery",
+              recovery: true,
+              srcs: [
+                  "checkpoint_handling.cpp",
+                  "ipc.c",
+                  "rpmb.c",
+                  "storage.c",
+                  "proxy.c",
+                  "watchdog.cpp",
+                  "wakelock_stub.c",
+              ],
+              local_include_dirs: ["stub_include"],
+              shared_libs: [
+                  "libbase",
+                  "libbinder_ndk",
+                  "libcutils",
+                  "liblog",
+              ],
+              header_libs: [
+                  "libgsi_headers",
+              ],
+              static_libs: [
+                  "libfstab",
+                  "libtrustystorageinterface",
+                  "libtrusty",
+              ],
+              cflags: [
+                  "-Wall",
+              ],
+          }
+          EOF
+            fi
+            # Ensure libtrustystorageinterface & libgsi_headers allow recovery builds
+            python3 - "$SRC_DIR" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          for bp in [
+              *root.glob("trusty/**/Android.bp"),
+              *root.glob("system/gsid/**/Android.bp"),
+              *root.glob("system/core/trusty/**/Android.bp"),
+          ]:
+              txt = bp.read_text(encoding="utf-8", errors="replace")
+              changed = False
+              for mod in ("libtrustystorageinterface", "libgsi_headers"):
+                  pat = re.compile(r'(name:\s*"' + re.escape(mod) + r'",\s*\n)(?![^}]*recovery_available\s*:\s*true)', re.S)
+                  new_txt, n = pat.subn(r'\1    recovery_available: true,\n', txt)
+                  if n:
+                      txt = new_txt
+                      changed = True
+                      print(f"[forge] Added recovery_available: true to {mod} in {bp}")
+              if changed:
+                  bp.write_text(txt, encoding="utf-8")
+          PY
+          fi
+
+          EXTRA_MKA_TARGETS=""
+          if [ "$FLAVOR" = "aera" ]; then
+            EXTRA_MKA_TARGETS="libaera_a17_compat"
+            [ "$ENABLE_FBE" = "true" ] && [ -f "$SRC_DIR/system/core/trusty/storage/proxy/Android.bp" ] && EXTRA_MKA_TARGETS="$EXTRA_MKA_TARGETS storageproxyd_recovery"
+          fi
+
           set -e
           if [ "$FLAVOR" = "aera" ]; then
             lunch "${MAKEFILE_NAME}-bp2a-eng" || lunch "${MAKEFILE_NAME}-eng"
           else
             lunch "${MAKEFILE_NAME}-eng"
           fi
-          mka adbd "${TARGET}image" -j$(nproc --all)
+          mka adbd $EXTRA_MKA_TARGETS "${TARGET}image" -j$(nproc --all)
 
           OUT_PROD="$SRC_DIR/out/target/product/$CODENAME"
           mkdir -p "$HOME/forge_release"
@@ -450,6 +531,23 @@ jobs:
                 [ -f "$cand" ] && { BUILT_REC="$cand"; break; }
               done
               if [ -n "$BUILT_REC" ]; then
+                # On 64 MB vendor_boot v4 partitions (e.g. Pixel 7/8/9 Tensor), ABL enforces a ~55 MB compressed
+                # total vendor_ramdisk cap. Losslessly prune oversized CJK fallback font & unused terminfo subdirs
+                # via magiskboot cpio (preserves all uid/gid/modes/symlinks) when recovery.cpio exceeds 100 MB.
+                STOCK_VB_SZ="$(stat -c%s /tmp/forge_stock/vendor_boot.img)"
+                REC_CPIO_SZ="$(stat -c%s "$BUILT_REC")"
+                if [ "$STOCK_VB_SZ" -le 67108864 ] && [ "$REC_CPIO_SZ" -gt 104857600 ]; then
+                  echo "[forge] Losslessly slimming recovery.cpio ($REC_CPIO_SZ bytes) for 64 MB vendor_boot v4 ABL cap..."
+                  cp -f "$BUILT_REC" /tmp/forge_repack/built/recovery_slim.cpio
+                  "$MAGISKBOOT" cpio /tmp/forge_repack/built/recovery_slim.cpio "rm twres/fonts/wqy-microhei.ttf" 2>/dev/null || true
+                  for td in 1 2 3 4 5 6 7 8 9 A E M N P Q X a b c d e f g h i j k m n o p q r s t u w y z; do
+                    "$MAGISKBOOT" cpio /tmp/forge_repack/built/recovery_slim.cpio "rm -r system/etc/terminfo/$td" 2>/dev/null || true
+                  done
+                  if [ -s /tmp/forge_repack/built/recovery_slim.cpio ]; then
+                    BUILT_REC="/tmp/forge_repack/built/recovery_slim.cpio"
+                    echo "[forge] Slimmed recovery.cpio -> $(stat -c%s "$BUILT_REC") bytes."
+                  fi
+                fi
                 (
                   cd /tmp/forge_repack/stock
                   cp -f /tmp/forge_stock/vendor_boot.img stock.img
