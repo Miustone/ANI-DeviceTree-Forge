@@ -928,6 +928,8 @@ def patch_recovery_tree(
             f"# Device: {dev.brand} {dev.model} ({dev.vendor}/{dev.codename})",
             "",
             f"AERA_MAINTAINER := {maintainer}",
+            "# Use Beta build type so AERA does not force OF_ADVANCED_SECURITY=1 (which kills adbd & MTP on boot)",
+            "AERA_BUILD_TYPE := Beta",
             f"# 1080-wide reference height ({disp.width}x{disp.height} physical -> 1080x{ref_h} -> 1:1 native AERA canvas)",
             f"AERA_SCREEN_H := {ref_h}",
             f"AERA_STATUS_H := {status_h}",
@@ -981,12 +983,19 @@ def patch_recovery_tree(
         rec_root = dt_dir / "recovery" / "root"
         rec_root.mkdir(parents=True, exist_ok=True)
 
-        # Emit wpa_supplicant.conf (prefer dumped vendor config, else clean AERA default)
+        # Emit clean AOSP 16-compatible wpa_supplicant.conf (filtering vendor-only Android 17+ keys like rsn_overriding)
         wifi_etc_dst = rec_root / "vendor" / "etc" / "wifi"
         wifi_etc_dst.mkdir(parents=True, exist_ok=True)
         dumped_wpa_conf = dump_dir / "wifi" / "etc" / "wpa_supplicant.conf"
         if dumped_wpa_conf.is_file() and dumped_wpa_conf.stat().st_size > 0:
-            shutil.copy2(dumped_wpa_conf, wifi_etc_dst / "wpa_supplicant.conf")
+            clean_wpa_lines = [
+                ln for ln in dumped_wpa_conf.read_text(encoding="utf-8", errors="replace").splitlines()
+                if not ln.strip().lower().startswith(("rsn_overriding",))
+            ]
+            (wifi_etc_dst / "wpa_supplicant.conf").write_text(
+                "\n".join(clean_wpa_lines).rstrip() + "\n",
+                encoding="utf-8",
+            )
         else:
             (wifi_etc_dst / "wpa_supplicant.conf").write_text(
                 "update_config=1\n"
@@ -998,8 +1007,12 @@ def patch_recovery_tree(
             )
 
         # Emit init.recovery.wifi.rc (waits for topological module load, then brings up wpa_supplicant)
+        bcmdhd_mods = [Path(n).stem.replace("-", "_") for n in ordered_names if n.lower().startswith("bcmdhd")]
+        bcmdhd_opmode_lines = "".join(
+            f"    write /sys/module/{bm}/parameters/op_mode 1\n" for bm in bcmdhd_mods
+        )
         wifi_trigger = (
-            "on property:twrp.modules.loaded=true\n    start aera-wlan-ready\n"
+            f"on property:twrp.modules.loaded=true\n{bcmdhd_opmode_lines}    start aera-wlan-ready\n"
             if ordered_names
             else "on boot\n    start aera-wlan-ready\n"
         )
@@ -1019,7 +1032,7 @@ service wpa_supplicant /system/bin/wpa_supplicant -Dnl80211 -iwlan0 -dd -O/tmp/r
     disabled
     seclabel u:r:recovery:s0
 
-service aera-wlan-ready /system/bin/sh -c "until test -e /sys/class/net/wlan0; do sleep 1; done; setprop wifi.driver.ready true"
+service aera-wlan-ready /system/bin/sh -c "until test -e /sys/class/net/wlan0; do sleep 1; done; ifconfig wlan0 up 2>/dev/null; setprop wifi.driver.ready true"
     disabled
     oneshot
     user root

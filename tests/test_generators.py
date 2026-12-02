@@ -514,6 +514,7 @@ class TestForgeGenerators(unittest.TestCase):
             self.assertFalse((dt / "Android.mk").exists())
             aera_mk = (dt / "aera_cheetah.mk").read_text(encoding="utf-8")
             self.assertIn("AERA_MAINTAINER := Miustone", aera_mk)
+            self.assertIn("AERA_BUILD_TYPE := Beta", aera_mk)
             self.assertIn("AERA_VENDOR_BOOT_RECOVERY := 1", aera_mk)
             self.assertNotIn("AERA_SCREEN_W :=", aera_mk)
             self.assertIn("AERA_SCREEN_H := 2340", aera_mk)

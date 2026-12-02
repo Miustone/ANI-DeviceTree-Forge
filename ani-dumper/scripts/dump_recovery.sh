@@ -30,9 +30,11 @@ _forge_collect_gki_modules() {
   fi
   [ -r /proc/modules ] && cp -f /proc/modules "$meta_dst/proc_modules.txt" 2>/dev/null || true
 
-  # 2. Discover module directories across vendor_dlkm, vendor, odm_dlkm
+  # 2. Discover module directories: put system_dlkm FIRST so GKI-signed modules
+  # (~Module signature appended~, required by CONFIG_MODULE_SIG_PROTECT=y on Android 13-17+)
+  # take precedence over unsigned copies in vendor_dlkm (e.g. rfkill.ko, libarc4.ko).
   local mdirs="" d
-  for d in /vendor_dlkm/lib/modules /vendor/lib/modules /odm_dlkm/lib/modules /system_dlkm/lib/modules; do
+  for d in /system_dlkm/lib/modules /vendor_dlkm/lib/modules /vendor/lib/modules /odm_dlkm/lib/modules; do
     if [ -d "$d" ]; then
       mdirs="$mdirs $d"
     fi
