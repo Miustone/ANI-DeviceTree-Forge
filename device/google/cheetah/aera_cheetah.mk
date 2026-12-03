@@ -21,6 +21,8 @@ AERA_WIPE_METADATA_AFTER_DATAFORMAT := 1
 # Enable AERA WLAN stack (wpa_supplicant, wpa_cli, dhcptool, Wi-Fi UI & Wireless ADB)
 AERA_ENABLE_WLAN := 1
 OF_ENABLE_WLAN := 1
+# Bundle AERA prebuilt busybox (required for Wi-Fi connection test ping + HTTPS wget in Plugin Store / Updater / Fonts)
+AERA_USE_BUSYBOX_BINARY := 1
 AERA_USE_AIDL_BOOT_CONTROL := 1
 AERA_FORCE_DATA_FORMAT_F2FS := 1
 AERA_UNBIND_SDCARD_F2FS := 1

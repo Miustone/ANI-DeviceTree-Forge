@@ -3,6 +3,7 @@ on property:twrp.modules.loaded=true
     start aera-wlan-ready
 
 on property:wifi.driver.ready=true
+    write /proc/sys/net/ipv4/ping_group_range "0 2147483647"
     mkdir /tmp/recovery 0777 root root
     mkdir /tmp/recovery/sockets 0777 root root
     start wpa_supplicant
