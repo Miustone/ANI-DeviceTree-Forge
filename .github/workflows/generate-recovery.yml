@@ -429,11 +429,11 @@ jobs:
           int acquire_wake_lock(int lock, const char* id) { (void)lock; (void)id; return 0; }
           int release_wake_lock(const char* id) { (void)id; return 0; }
           EOF
-            # Stage header-only Trusty storage protocol header (avoids vendor-only libtrustystorageinterface Soong dep)
-            STORAGE_H="$(find "$SRC_DIR/trusty" "$SRC_DIR/system" "$SRC_DIR/external" -path '*/interface/storage/storage.h' 2>/dev/null | head -n1 || true)"
-            if [ -n "$STORAGE_H" ] && [ -f "$STORAGE_H" ]; then
+            # Stage Android-userspace Trusty storage protocol header (only #include <stdint.h>; avoids bootloader trusty/sysdeps.h)
+            STORAGE_H="$SRC_DIR/trusty/user/base/interface/storage/include/interface/storage/storage.h"
+            if [ -f "$STORAGE_H" ]; then
               cp -f "$STORAGE_H" "$SP_DIR/stub_include/interface/storage/storage.h"
-              echo "[forge] Staged Trusty storage.h from $STORAGE_H"
+              echo "[forge] Staged Android-userspace Trusty storage.h from $STORAGE_H"
             else
               echo "[forge] Fetching AOSP android-16.0.0_r1 interface/storage/storage.h..."
               curl -fsSL "https://android.googlesource.com/trusty/lib/+/refs/tags/android-16.0.0_r1/interface/storage/include/interface/storage/storage.h?format=TEXT" \
@@ -499,6 +499,10 @@ jobs:
             lunch "${MAKEFILE_NAME}-bp2a-eng" || lunch "${MAKEFILE_NAME}-eng"
           else
             lunch "${MAKEFILE_NAME}-eng"
+          fi
+          if [ -n "$EXTRA_MKA_TARGETS" ]; then
+            echo "[forge] Pre-building recovery helper targets: $EXTRA_MKA_TARGETS"
+            mka $EXTRA_MKA_TARGETS -j$(nproc --all)
           fi
           mka adbd $EXTRA_MKA_TARGETS "${TARGET}image" -j$(nproc --all)
 
