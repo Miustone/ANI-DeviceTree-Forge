@@ -1670,10 +1670,10 @@ on property:sys.usb.controller=dummy_udc.0
                     "BOARD_RAMDISK_USE_LZ4 := true",
                 ]
             )
-        # AERA's Engine::ConfigureDirectScanout() requires GGL_PIXEL_FORMAT_BGRA_8888, while Mali/Adreno
-        # EGL renders GL_RGBA ([R,G,B,A] little-endian = DRM_FORMAT_ABGR8888). graphics_drm.cpp emits
-        # BOTH DRM_FORMAT_ABGR8888 (true colors, no R<->B swap!) and GGL_PIXEL_FORMAT_BGRA_8888 for RGBA_8888!
-        patch_lines.append("TARGET_RECOVERY_PIXEL_FORMAT := RGBA_8888")
+        # AERA's Engine::ConfigureDirectScanout() requires GGL_PIXEL_FORMAT_BGRA_8888,
+        # which graphics_drm.cpp emits for RGBX_8888 (enabling zero-copy direct scanout & AeraGpu!).
+        # Note: RGBA_8888 is NOT mapped in AOSP build/make and falls back to 16-bit RGB565.
+        patch_lines.append("TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888")
         if has_ff_haptics:
             patch_lines.append("TW_SUPPORT_INPUT_FF_HAPTICS := true")
         if disp.backlight_path:

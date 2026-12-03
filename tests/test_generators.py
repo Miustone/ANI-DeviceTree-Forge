@@ -562,7 +562,7 @@ class TestForgeGenerators(unittest.TestCase):
             self.assertIn("BOARD_KERNEL_PAGESIZE := 2048", bc)
             self.assertIn("BOARD_BOOT_HEADER_VERSION := 4", bc)
             self.assertIn("BUILD_BROKEN_PLUGIN_VALIDATION :=", bc)
-            self.assertIn("TARGET_RECOVERY_PIXEL_FORMAT := RGBA_8888", bc)
+            self.assertIn("TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888", bc)
             self.assertIn("TW_SUPPORT_INPUT_FF_HAPTICS := true", bc)
             self.assertIn("BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true", bc)
             self.assertIn("TARGET_COPY_OUT_VENDOR := vendor", bc)
