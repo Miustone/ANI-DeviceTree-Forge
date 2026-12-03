@@ -1321,6 +1321,11 @@ if [ "{1 if enable_fbe else 0}" = "1" ]; then
         [ -x /tmp/vend/bin/hw/android.hardware.gatekeeper-service.trusty ] && start aera-gatekeeper-trusty
     fi
     if [ -e /dev/gsc0 ] && [ -x /tmp/vend/bin/hw/citadeld ]; then
+        # In recovery's flat linker namespace, libnos_citadeld_proxy calls initWithDriver("/dev/vndbinder")
+        # before libbinder_ndk registers AIDL HALs. Pointing /dev/vndbinder -> /dev/binderfs/binder lets
+        # citadeld, weaver-service.citadel, keymint-strongbox & authsecret register directly on servicemanager!
+        stop vndservicemanager 2>/dev/null || true
+        ln -sf /dev/binderfs/binder /dev/vndbinder
         start aera-citadeld
         sleep 1
         [ -x /tmp/vend/bin/hw/android.hardware.weaver-service.citadel ] && start aera-weaver-citadel
@@ -1665,9 +1670,10 @@ on property:sys.usb.controller=dummy_udc.0
                     "BOARD_RAMDISK_USE_LZ4 := true",
                 ]
             )
-        # AERA's Engine::ConfigureDirectScanout() requires GGL_PIXEL_FORMAT_BGRA_8888,
-        # which graphics_drm.cpp emits for RGBX_8888 (enabling zero-copy direct scanout & AeraGpu!).
-        patch_lines.append("TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888")
+        # AERA's Engine::ConfigureDirectScanout() requires GGL_PIXEL_FORMAT_BGRA_8888, while Mali/Adreno
+        # EGL renders GL_RGBA ([R,G,B,A] little-endian = DRM_FORMAT_ABGR8888). graphics_drm.cpp emits
+        # BOTH DRM_FORMAT_ABGR8888 (true colors, no R<->B swap!) and GGL_PIXEL_FORMAT_BGRA_8888 for RGBA_8888!
+        patch_lines.append("TARGET_RECOVERY_PIXEL_FORMAT := RGBA_8888")
         if has_ff_haptics:
             patch_lines.append("TW_SUPPORT_INPUT_FF_HAPTICS := true")
         if disp.backlight_path:
