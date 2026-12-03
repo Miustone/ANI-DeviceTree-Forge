@@ -39,7 +39,7 @@ service aera-allocator /tmp/vend/bin/hw/android.hardware.graphics.allocator-V2-s
     disabled
     user root
     group root
-    setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/tmp/vend/lib64/hw:/system/lib64
     seclabel u:r:recovery:s0
 
 service aera-storageproxyd /system/bin/storageproxyd_recovery -d /dev/trusty-ipc-dev0 -r /dev/sg1 -p /tmp/ss -t ufs

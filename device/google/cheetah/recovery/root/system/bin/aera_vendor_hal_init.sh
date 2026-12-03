@@ -10,13 +10,30 @@ if [ -x /system/bin/lptools ]; then
     [ -e "/dev/block/mapper/vendor_dlkm${SLOT}" ] || /system/bin/lptools map "vendor_dlkm${SLOT}" >/dev/null 2>&1 || true
 fi
 
-mkdir -p /tmp/vend /tmp/vdlkm /tmp/mlib /tmp/ss /mnt/vendor/persist /vendor/lib64/egl /vendor/lib64/hw /data/vendor/gpu
+mkdir -p /tmp/vend /tmp/vdlkm /tmp/mlib /tmp/ss /mnt/vendor/persist /vendor/lib64/egl /vendor/lib64/hw /vendor/firmware /data/vendor/gpu
 
 if [ -e "/dev/block/mapper/vendor${SLOT}" ] && ! grep -q " /tmp/vend " /proc/mounts; then
     mount -o ro "/dev/block/mapper/vendor${SLOT}" /tmp/vend 2>/dev/null || true
 fi
 if [ -e "/dev/block/mapper/vendor_dlkm${SLOT}" ] && ! grep -q " /tmp/vdlkm " /proc/mounts; then
     mount -o ro "/dev/block/mapper/vendor_dlkm${SLOT}" /tmp/vdlkm 2>/dev/null || true
+fi
+
+# Expose Mali GPU firmware from RO /vendor/firmware BEFORE loading mali_kbase.ko / starting AeraGpu
+if [ -d /tmp/vend/firmware ]; then
+    for f in /tmp/vend/firmware/mali_csffw*.bin; do
+        [ -f "$f" ] || continue
+        b="$(basename "$f")"
+        [ -e "/vendor/firmware/$b" ] || ln -sf "$f" "/vendor/firmware/$b"
+    done
+    if [ ! -e /vendor/firmware/mali_csffw.bin ]; then
+        for f in /tmp/vend/firmware/mali_csffw-r54p3.bin /tmp/vend/firmware/mali_csffw-*.bin; do
+            if [ -f "$f" ]; then
+                ln -sf "$f" /vendor/firmware/mali_csffw.bin
+                break
+            fi
+        done
+    fi
 fi
 
 # Load Mali GPU kernel modules from RO vendor_dlkm (if present and /dev/mali0 not yet probed)
@@ -69,14 +86,29 @@ fi
 
 # FBE /data decryption HALs (Trusty TEE + Titan M2 / Citadel)
 if [ "1" = "1" ]; then
-    # Mount persist RO for Trusty Secure Storage persistent files (if present)
+    # Match installed ROM OS release & security patchlevel BEFORE KeyMint's write-once Configure()!
+    if [ -f /tmp/vend/build.prop ] && [ -x /sbin/resetprop ]; then
+        VREL="$(grep -m1 '^ro.vendor.build.version.release=' /tmp/vend/build.prop | cut -d= -f2)"
+        VPATCH="$(grep -m1 '^ro.vendor.build.security_patch=' /tmp/vend/build.prop | cut -d= -f2)"
+        [ -n "$VREL" ] && /sbin/resetprop ro.build.version.release "$VREL"
+        if [ -n "$VPATCH" ]; then
+            /sbin/resetprop ro.build.version.security_patch "$VPATCH"
+            /sbin/resetprop ro.vendor.build.security_patch "$VPATCH"
+        fi
+    fi
+
+    # Mount persist RO and copy persist/ss into RAM /tmp/ss/persist so storageproxyd can open O_RDWR safely
     for pdev in /dev/block/platform/*/by-name/persist /dev/block/by-name/persist; do
         if [ -e "$pdev" ]; then
             mount -o ro "$pdev" /mnt/vendor/persist 2>/dev/null || true
             break
         fi
     done
-    [ -d /mnt/vendor/persist/ss ] && ln -sfn /mnt/vendor/persist/ss /tmp/ss/persist
+    if [ -d /mnt/vendor/persist/ss ]; then
+        rm -rf /tmp/ss/persist
+        mkdir -p /tmp/ss/persist
+        cp -a /mnt/vendor/persist/ss/. /tmp/ss/persist/ 2>/dev/null || true
+    fi
 
     # Start AOSP 16 recovery storageproxyd (no IVold / SystemSuspend dependency) BEFORE KeyMint
     if [ -e /dev/trusty-ipc-dev0 ] && [ -x /system/bin/storageproxyd_recovery ]; then
@@ -88,6 +120,11 @@ if [ "1" = "1" ]; then
         [ -x /tmp/vend/bin/hw/android.hardware.gatekeeper-service.trusty ] && start aera-gatekeeper-trusty
     fi
     if [ -e /dev/gsc0 ] && [ -x /tmp/vend/bin/hw/citadeld ]; then
+        # In recovery's flat linker namespace, libnos_citadeld_proxy calls initWithDriver("/dev/vndbinder")
+        # before libbinder_ndk registers AIDL HALs. Pointing /dev/vndbinder -> /dev/binderfs/binder lets
+        # citadeld, weaver-service.citadel, keymint-strongbox & authsecret register directly on servicemanager!
+        stop vndservicemanager 2>/dev/null || true
+        ln -sf /dev/binderfs/binder /dev/vndbinder
         start aera-citadeld
         sleep 1
         [ -x /tmp/vend/bin/hw/android.hardware.weaver-service.citadel ] && start aera-weaver-citadel
