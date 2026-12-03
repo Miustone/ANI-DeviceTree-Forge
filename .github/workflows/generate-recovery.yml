@@ -402,6 +402,7 @@ jobs:
             export AERA_MAINTAINER="$MAINTAINER"
             export AERA_AB_DEVICE="$AB_DEVICE"
             export AERA_VIRTUAL_AB_DEVICE="$VIRTUAL_AB"
+            export AERA_USE_BUSYBOX_BINARY=1
             [ "$TARGET" = "vendorboot" ] && export AERA_VENDOR_BOOT_RECOVERY=1
           elif [ "$FLAVOR" = "orangefox" ]; then
             export FOX_BUILD_DEVICE="$CODENAME"

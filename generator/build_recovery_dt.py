@@ -962,6 +962,8 @@ def patch_recovery_tree(
             "# Enable AERA WLAN stack (wpa_supplicant, wpa_cli, dhcptool, Wi-Fi UI & Wireless ADB)",
             "AERA_ENABLE_WLAN := 1",
             "OF_ENABLE_WLAN := 1",
+            "# Bundle AERA prebuilt busybox (required for Wi-Fi connection test ping + HTTPS wget in Plugin Store / Updater / Fonts)",
+            "AERA_USE_BUSYBOX_BINARY := 1",
         ]
         if dev.first_api_level >= 33:
             aera_mk_lines.append("AERA_USE_AIDL_BOOT_CONTROL := 1")
@@ -981,6 +983,23 @@ def patch_recovery_tree(
 
         (dt_dir / f"aera_{dev.codename}.mk").write_text(
             "\n".join(aera_mk_lines) + "\n",
+            encoding="utf-8",
+        )
+
+        # Also emit AERA vendorsetup.sh so standalone local builds enable prebuilt busybox & AERA flags
+        aera_vsetup_lines = [
+            f"# Auto-generated AERA Recovery environment variables for {dev.vendor}/{dev.codename} by ANI-DeviceTree-Forge",
+            f'export AERA_MAINTAINER="{maintainer}"',
+            f'export AERA_AB_DEVICE={1 if dev.is_ab else 0}',
+            f'export AERA_VIRTUAL_AB_DEVICE={1 if dev.virtual_ab else 0}',
+            "export AERA_USE_BUSYBOX_BINARY=1",
+            "export AERA_BUILD_TYPE=Beta",
+            "export AERA_VANILLA_BUILD=1",
+        ]
+        if build_target == "vendorboot":
+            aera_vsetup_lines.append("export AERA_VENDOR_BOOT_RECOVERY=1")
+        (dt_dir / "vendorsetup.sh").write_text(
+            "\n".join(aera_vsetup_lines) + "\n",
             encoding="utf-8",
         )
 
@@ -1459,6 +1478,7 @@ exit 0
         )
         wifi_rc_text = wifi_trigger + """
 on property:wifi.driver.ready=true
+    write /proc/sys/net/ipv4/ping_group_range "0 2147483647"
     mkdir /tmp/recovery 0777 root root
     mkdir /tmp/recovery/sockets 0777 root root
     start wpa_supplicant
