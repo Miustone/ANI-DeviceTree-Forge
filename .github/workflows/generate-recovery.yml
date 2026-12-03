@@ -417,7 +417,7 @@ jobs:
           if [ "$FLAVOR" = "aera" ] && [ "$ENABLE_FBE" = "true" ] && [ -f "$SRC_DIR/system/core/trusty/storage/proxy/Android.bp" ]; then
             echo "[forge] Wiring AOSP 16 recovery-native storageproxyd_recovery (no IVold / no SystemSuspend)..."
             SP_DIR="$SRC_DIR/system/core/trusty/storage/proxy"
-            mkdir -p "$SP_DIR/stub_include/hardware_legacy"
+            mkdir -p "$SP_DIR/stub_include/hardware_legacy" "$SP_DIR/stub_include/interface/storage"
             cat > "$SP_DIR/stub_include/hardware_legacy/power.h" <<'EOF'
           #pragma once
           #define PARTIAL_WAKE_LOCK 1
@@ -429,6 +429,16 @@ jobs:
           int acquire_wake_lock(int lock, const char* id) { (void)lock; (void)id; return 0; }
           int release_wake_lock(const char* id) { (void)id; return 0; }
           EOF
+            # Stage header-only Trusty storage protocol header (avoids vendor-only libtrustystorageinterface Soong dep)
+            STORAGE_H="$(find "$SRC_DIR/trusty" "$SRC_DIR/system" "$SRC_DIR/external" -path '*/interface/storage/storage.h' 2>/dev/null | head -n1 || true)"
+            if [ -n "$STORAGE_H" ] && [ -f "$STORAGE_H" ]; then
+              cp -f "$STORAGE_H" "$SP_DIR/stub_include/interface/storage/storage.h"
+              echo "[forge] Staged Trusty storage.h from $STORAGE_H"
+            else
+              echo "[forge] Fetching AOSP android-16.0.0_r1 interface/storage/storage.h..."
+              curl -fsSL "https://android.googlesource.com/trusty/lib/+/refs/tags/android-16.0.0_r1/interface/storage/include/interface/storage/storage.h?format=TEXT" \
+                | base64 -d > "$SP_DIR/stub_include/interface/storage/storage.h"
+            fi
             if ! grep -q 'name: "storageproxyd_recovery"' "$SP_DIR/Android.bp"; then
               cat >> "$SP_DIR/Android.bp" <<'EOF'
 
@@ -456,7 +466,6 @@ jobs:
               ],
               static_libs: [
                   "libfstab",
-                  "libtrustystorageinterface",
                   "libtrusty",
               ],
               cflags: [
@@ -465,26 +474,17 @@ jobs:
           }
           EOF
             fi
-            # Ensure libtrustystorageinterface & libgsi_headers allow recovery builds
+            # Ensure libgsi_headers allows recovery builds
             python3 - "$SRC_DIR" <<'PY'
           import pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
-          for bp in [
-              *root.glob("trusty/**/Android.bp"),
-              *root.glob("system/gsid/**/Android.bp"),
-              *root.glob("system/core/trusty/**/Android.bp"),
-          ]:
+          for bp in root.glob("system/gsid/**/Android.bp"):
               txt = bp.read_text(encoding="utf-8", errors="replace")
-              changed = False
-              for mod in ("libtrustystorageinterface", "libgsi_headers"):
-                  pat = re.compile(r'(name:\s*"' + re.escape(mod) + r'",\s*\n)(?![^}]*recovery_available\s*:\s*true)', re.S)
-                  new_txt, n = pat.subn(r'\1    recovery_available: true,\n', txt)
-                  if n:
-                      txt = new_txt
-                      changed = True
-                      print(f"[forge] Added recovery_available: true to {mod} in {bp}")
-              if changed:
-                  bp.write_text(txt, encoding="utf-8")
+              pat = re.compile(r'(name:\s*"libgsi_headers",\s*\n)(?![^}]*recovery_available\s*:\s*true)', re.S)
+              new_txt, n = pat.subn(r'\1    recovery_available: true,\n', txt)
+              if n:
+                  bp.write_text(new_txt, encoding="utf-8")
+                  print(f"[forge] Added recovery_available: true to libgsi_headers in {bp}")
           PY
           fi
 
