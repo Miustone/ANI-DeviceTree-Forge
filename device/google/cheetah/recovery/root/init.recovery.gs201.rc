@@ -1,2 +1,0 @@
-# Platform fallback stub when kernel sets ro.hardware=gs201
-import /init.recovery.cheetah.rc
