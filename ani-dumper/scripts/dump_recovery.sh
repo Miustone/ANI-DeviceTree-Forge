@@ -206,19 +206,43 @@ _forge_collect_gki_modules() {
   forge_print "- Collected $copied kernel module(s) (.ko) + dependency metadata."
 }
 
-# Collect recovery-relevant Wi-Fi & haptic firmware blobs (size-capped) + hardware sysfs hints
+# Collect recovery-relevant Wi-Fi, haptic & multi-GPU firmware/EGL drivers (size-capped) + hardware sysfs hints
 _forge_collect_recovery_extras() {
   local dst_root="$1"
   local fw_dst="$dst_root/wifi/firmware"
   local wifi_etc="$dst_root/wifi/etc"
+  local gpu_fw_dst="$dst_root/gpu/firmware"
+  local gpu_egl_dst="$dst_root/gpu/egl"
+  local gpu_hw_dst="$dst_root/gpu/hw"
   local extra_info="$dst_root/system_info/hardware_extras.txt"
   local fw_copied=0
   local fw_bytes=0
   local max_bytes=16777216
+  local gpu_fw_copied=0
+  local gpu_fw_bytes=0
+  local gpu_fw_max=12582912
+  local gpu_so_copied=0
+  local gpu_so_bytes=0
+  local gpu_so_max=50331648
 
-  mkdir -p "$fw_dst" "$wifi_etc" "$dst_root/system_info"
+  mkdir -p "$fw_dst" "$wifi_etc" "$gpu_fw_dst" "$gpu_egl_dst" "$gpu_hw_dst" "$dst_root/system_info"
 
-  # 1. Capture live USB UDC controller, LTPO min_vrefresh sysfs path, and GPU/EGL hints
+  # 1. Capture live USB UDC controller, LTPO min_vrefresh sysfs path, and multi-GPU hardware/driver hints
+  local gpu_family="unknown"
+  if [ -f /vendor/lib64/egl/libEGL_adreno.so ] && [ -f /vendor/lib64/egl/libGLESv2_adreno.so ]; then
+    gpu_family="adreno"
+  elif [ -f /vendor/lib64/egl/libGLES_mali.so ]; then
+    gpu_family="mali_monolithic"
+  elif [ -f /vendor/lib64/egl/libEGL_mali.so ] && [ -f /vendor/lib64/egl/libGLESv2_mali.so ]; then
+    gpu_family="mali_split"
+  elif [ -f /vendor/lib64/egl/libEGL_samsung.so ] && [ -f /vendor/lib64/egl/libGLESv2_samsung.so ]; then
+    gpu_family="samsung"
+  elif [ -f /vendor/lib64/egl/libEGL_POWERVR_ROGUE.so ] && [ -f /vendor/lib64/egl/libGLESv2_POWERVR_ROGUE.so ]; then
+    gpu_family="powervr"
+  elif [ -f /vendor/lib64/egl/libEGL.so ] && [ -f /vendor/lib64/egl/libGLESv2.so ]; then
+    gpu_family="generic"
+  fi
+
   {
     printf 'udc_list='
     ls /sys/class/udc 2>/dev/null | tr '\n' ' '
@@ -230,8 +254,25 @@ _forge_collect_recovery_extras() {
         break
       fi
     done
+    printf 'gpu_driver_family=%s\n' "$gpu_family"
+    local gdev
+    for gdev in /dev/kgsl-3d0 /dev/mali0 /dev/pvr_sync /dev/pvrsrvkm /dev/dri/renderD128; do
+      [ -e "$gdev" ] && printf 'gpu_device=%s\n' "$gdev"
+    done
+    if [ -r /proc/modules ]; then
+      printf 'gpu_modules='
+      awk '{ gsub(/-/, "_", $1); print $1 }' /proc/modules 2>/dev/null \
+        | grep -iE '^(msm_kgsl|kgsl|adreno|mali_pixel|mali_kbase|mali_bifrost|mali_valhall|mali_midgard|bifrost_kbase|ged|mtk_gpu|sgpu|amdgpu|pvrsrvkm|rgx|img_rogue)' \
+        | grep -ivE '(kutf|unit_test|sample_test)' \
+        | sort -u | tr '\n' ' '
+      printf '\n'
+    fi
     local egl_so
-    for egl_so in /vendor/lib64/egl/*.so /vendor/lib64/hw/mapper.*.so; do
+    for egl_so in \
+      /vendor/lib64/egl/*.so \
+      /vendor/lib64/hw/*mapper*.so \
+      /vendor/lib64/hw/*gralloc*.so \
+      /vendor/bin/hw/*graphics.allocator*; do
       [ -f "$egl_so" ] && printf 'gpu_blob=%s\n' "$egl_so"
     done
   } > "$extra_info" 2>/dev/null || true
@@ -264,7 +305,72 @@ _forge_collect_recovery_extras() {
     done
   done
 
-  # 3. Copy stock wpa_supplicant.conf if present
+  # 3. Copy GPU firmware blobs for all AERA-supported GPU families
+  #    (Qualcomm Adreno, ARM Mali CSF, Samsung Xclipse/AMD RDNA, Imagination PowerVR)
+  for src_dir in /vendor/firmware /vendor/firmware_mnt/image /odm/firmware; do
+    [ -d "$src_dir" ] || continue
+    for f in \
+      "$src_dir"/mali_csffw*.bin \
+      "$src_dir"/a6*.fw "$src_dir"/a7*.fw "$src_dir"/a8*.fw \
+      "$src_dir"/gen7*.fw "$src_dir"/gen8*.fw \
+      "$src_dir"/gmu_*.bin "$src_dir"/a6*zap* "$src_dir"/a7*zap* \
+      "$src_dir"/sgpu*.bin "$src_dir"/amdgpu*.bin \
+      "$src_dir"/rgx.fw* "$src_dir"/rgx.sh*; do
+      [ -f "$f" ] || continue
+      bn="$(basename "$f")"
+      case "$bn" in
+        *.map|*_EVT*|*_PROTO*) continue ;;
+      esac
+      [ -f "$gpu_fw_dst/$bn" ] && continue
+      sz="$(wc -c < "$f" 2>/dev/null || echo 0)"
+      [ $((gpu_fw_bytes + sz)) -gt "$gpu_fw_max" ] && continue
+      if cp -f "$f" "$gpu_fw_dst/$bn" 2>/dev/null; then
+        gpu_fw_bytes=$((gpu_fw_bytes + sz))
+        gpu_fw_copied=$((gpu_fw_copied + 1))
+      fi
+    done
+  done
+
+  # 4. Copy vendor userspace EGL/GLES & Gralloc/Mapper GPU drivers matching AERA GpuRenderer probe list
+  #    (Adreno, ARM Mali monolithic & split, Samsung Xclipse, PowerVR Rogue, generic EGL/GLES)
+  for f in \
+    /vendor/lib64/egl/libEGL_adreno.so \
+    /vendor/lib64/egl/libGLESv2_adreno.so \
+    /vendor/lib64/egl/libGLESv1_CM_adreno.so \
+    /vendor/lib64/egl/libGLES_mali.so \
+    /vendor/lib64/egl/libEGL_mali.so \
+    /vendor/lib64/egl/libGLESv2_mali.so \
+    /vendor/lib64/egl/libEGL_samsung.so \
+    /vendor/lib64/egl/libGLESv2_samsung.so \
+    /vendor/lib64/egl/libEGL_POWERVR_ROGUE.so \
+    /vendor/lib64/egl/libGLESv2_POWERVR_ROGUE.so \
+    /vendor/lib64/egl/libIMGegl.so \
+    /vendor/lib64/egl/libEGL.so \
+    /vendor/lib64/egl/libGLESv2.so; do
+    [ -f "$f" ] || continue
+    bn="$(basename "$f")"
+    [ -f "$gpu_egl_dst/$bn" ] && continue
+    sz="$(wc -c < "$f" 2>/dev/null || echo 0)"
+    [ $((gpu_so_bytes + sz)) -gt "$gpu_so_max" ] && continue
+    if cp -f "$f" "$gpu_egl_dst/$bn" 2>/dev/null; then
+      gpu_so_bytes=$((gpu_so_bytes + sz))
+      gpu_so_copied=$((gpu_so_copied + 1))
+    fi
+  done
+
+  for f in /vendor/lib64/hw/*mapper*.so /vendor/lib64/hw/*gralloc*.so; do
+    [ -f "$f" ] || continue
+    bn="$(basename "$f")"
+    [ -f "$gpu_hw_dst/$bn" ] && continue
+    sz="$(wc -c < "$f" 2>/dev/null || echo 0)"
+    [ $((gpu_so_bytes + sz)) -gt "$gpu_so_max" ] && continue
+    if cp -f "$f" "$gpu_hw_dst/$bn" 2>/dev/null; then
+      gpu_so_bytes=$((gpu_so_bytes + sz))
+      gpu_so_copied=$((gpu_so_copied + 1))
+    fi
+  done
+
+  # 5. Copy stock wpa_supplicant.conf if present
   local wc_file
   for wc_file in /vendor/etc/wifi/wpa_supplicant.conf /odm/etc/wifi/wpa_supplicant.conf; do
     if [ -f "$wc_file" ]; then
@@ -273,7 +379,7 @@ _forge_collect_recovery_extras() {
     fi
   done
 
-  forge_print "- Collected $fw_copied Wi-Fi/haptic firmware blob(s) + UDC/display hints."
+  forge_print "- Collected $fw_copied Wi-Fi/haptic fw, $gpu_fw_copied GPU fw, $gpu_so_copied GPU EGL/mapper driver(s) [$gpu_family]."
 }
 
 forge_run_recovery_dump() {

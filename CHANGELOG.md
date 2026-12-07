@@ -1,5 +1,30 @@
 # Changelog — ANI-DeviceTree-Forge
 
+## v1.4.0 — 2026-12-07
+- **Multi-GPU Driver Dumping & Recovery Staging (Adreno, ARM Mali, Samsung Xclipse, PowerVR & Generic EGL/GLES):**
+  - Updated `ani-dumper/scripts/dump_recovery.sh` (packaged into `ANI-DT-Forge.zip`) to detect and collect GPU drivers, firmware, and hardware metadata for **all GPU families** aligned with upstream AERA PRs ([`android_bootable_recovery#43`](https://github.com/AERA-Recovery/android_bootable_recovery/pull/43), [`android_bootable_recovery#44`](https://github.com/AERA-Recovery/android_bootable_recovery/pull/44), [`AERA-Plugins/browser#1`](https://github.com/AERA-Plugins/browser/pull/1)):
+    - **Qualcomm Adreno:** `libEGL_adreno.so` / `libGLESv2_adreno.so` + SQE/GMU/ZAP firmware (`a6*.fw`, `a7*.fw`, `a8*.fw`, `gen7*.fw`, `gen8*.fw`, `gmu_*.bin`) + `msm_kgsl`/`kgsl` module hints.
+    - **ARM Mali (Google Tensor, MediaTek, Exynos):** monolithic `libGLES_mali.so` and split `libEGL_mali.so` / `libGLESv2_mali.so` + CSF firmware (`mali_csffw*.bin`) + `mali_pixel`/`mali_kbase`/`bifrost_kbase`/`ged` module hints.
+    - **Samsung Xclipse (AMD RDNA):** `libEGL_samsung.so` / `libGLESv2_samsung.so` + `sgpu*.bin` firmware + `sgpu`/`amdgpu` module hints.
+    - **Imagination PowerVR Rogue:** `libEGL_POWERVR_ROGUE.so` / `libGLESv2_POWERVR_ROGUE.so` / `libIMGegl.so` + `rgx.fw*`/`rgx.sh*` firmware + `pvrsrvkm` module hints.
+    - **Generic vendor EGL/GLES + Gralloc/Mapper HALs:** `libEGL.so`, `libGLESv2.so`, `/vendor/lib64/hw/*mapper*.so`, `/vendor/lib64/hw/*gralloc*.so`, and graphics allocator HAL detection.
+  - Upgraded generated AERA `aera_vendor_hal_init.sh` in `generator/build_recovery_dt.py` to stage multi-GPU firmware, kernel modules, graphics allocator HALs, and both native EGL/GLES driver names (for patched multi-vendor `AeraGpu`) and legacy `libEGL_adreno.so`/`libGLESv2_adreno.so` fallback symlinks in tmpfs RAM.
+- **OnePlus 15 (`infiniti`) AERA Parity — Zero Open Super Mounts & Clean ZIP Flashing:**
+  - Switched `aera_vendor_hal_init.sh` to **tmpfs RAM staging (`/tmp/vend`)**: temporarily mounts `vendor`, `vendor_dlkm`, and `persist` read-only, copies GPU/FBE HALs & libraries into RAM, and **immediately unmounts** all super-backed mounts before recovery starts — fixing `Unable to unmount /tmp/vend: Device or resource busy` during `Super unmap` when flashing ZIPs (e.g. AURA, Magisk, ROMs).
+  - Added official OnePlus 15 AERA stability flags to generated `BoardConfig.mk`: `AERA_EXCLUDE_APEX`, `AERA_COPY_RUNTIME_TO_RAM`, `AERA_NO_RELOAD_AFTER_DECRYPTION`, `AERA_USE_SERIALNO_PROPERTY_FOR_DEVICE_ID`, `AERA_USE_TOOLBOX`, `AERA_ENABLE_FS_COMPRESSION`, `RECOVERY_SDCARD_ON_DATA`, and `PLATFORM_VERSION` / `PLATFORM_SECURITY_PATCH` anti-rollback guards.
+
+## v1.3.0 — 2026-12-06
+- **AERA Hardware-Accelerated UI (`AeraGpu`), True-Color `exynos-drm` & Android 17+ Compatibility Shim:**
+  - Added auto-generated recovery-only `libaera_a17_compat.so` (`recovery/aera_compat/`): provides Android 17+ `std::__1::__hash_memory` and `BBinder::setTransactionCodeMap` symbols for running Android 17 vendor EGL/mapper/HAL libraries on AERA 16.0.
+  - Added `exynos-drm` `DRM_IOCTL_MODE_ADDFB2` pixel-format remapping (`AB24` → `RA24`, `XR24` → `BA24`) for true colors and true AMOLED black on Tensor/Exynos panels while keeping `TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888`.
+  - Added safe `FS_IOC_SET_ENCRYPTION_POLICY` `ENOTEMPTY` handling for `/data/media/*` during verified PIN/password CE unlock.
+- **Opt-In FBE `/data` Decryption (`--enable-fbe`) for Trusty TEE & Titan M2 / Citadel:**
+  - Emits static VINTF 2.0 fragments (`manifest_gralloc_aidl2.xml`, `mapper.pixel.xml`, KeyMint, Gatekeeper, Weaver, AuthSecret, SharedSecret), ROM-matched KeyMint patchlevel sync via `resetprop`, `/dev/vndbinder` → `/dev/binderfs/binder` redirect, and AOSP 16 `storageproxyd_recovery` CI wiring (with header-only Trusty `storage.h`).
+- **AERA Networking, Plugin Store, ConfigFS USB-ADB/MTP & 64 MB `vendor_boot` Slimming:**
+  - Bundled AERA prebuilt busybox (`AERA_USE_BUSYBOX_BINARY := 1`) + `ping_group_range` for Wi-Fi connection checks, HTTPS Plugin Store, Updater, and Font downloads.
+  - Harmonized ConfigFS `init.recovery.usb.rc` + `aera-usb-ensure` service, `AERA_BUILD_TYPE := Beta` (keeps USB-ADB/MTP active), prioritized GKI-signed `system_dlkm` `.ko` modules, fixed Broadcom `bcmdhd` Wi-Fi + LTPO 120 Hz `min_vrefresh`/`panel_idle`, and slimmed `vendor_boot` ramdisks (`lz4_legacy`, first-stage `.ko` deduplication, skipping `.map`/EVT blobs).
+  - Optimized CI `ccache` (Soong-safe `out/ccache`, sloppiness flags, Go heap cap `GOMEMLIMIT=11GiB`).
+
 ## v1.2.0 — 2026-12-02
 - **Native AERA Recovery (`aera-16.0` / Android 16 `bp2a`) Support (4th Official Flavor):**
   - Added `aera` as a first-class flavor in `generator/build_recovery_dt.py` and `.github/workflows/generate-recovery.yml` (generates `aera_<codename>.mk`, `BUILD_BROKEN_PLUGIN_VALIDATION`, `AERA_UI_ADAPTIVE_RESOLUTION`, `AERA_FRAMERATE`, `AERA_VENDOR_BOOT_RECOVERY`, `AERA_LOAD_VENDOR_MODULES`, and builds via `AERA-Recovery/android_manifest`).
