@@ -121,6 +121,22 @@ def extract_dump_archive(archive_path: Path, dest_dir: Path) -> Path:
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     name_lower = archive_path.name.lower()
+    with open(archive_path, "rb") as fh:
+        head = fh.read(512)
+
+    if head.startswith(b"version https://git-lfs.github.com/spec/v1"):
+        raise ValueError(
+            f"Dump file '{archive_path.name}' is an unfetched Git LFS pointer! "
+            "Ensure checkout uses 'lfs: true' or pass a direct release asset URL via dump_url."
+        )
+    if head.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+        raise ValueError(
+            f"Dump file '{archive_path.name}' is an HTML page instead of an archive "
+            "(check that dump_url is a direct raw/release download link, not a web preview page)."
+        )
+
+    is_gzip = head[:2] == b"\x1f\x8b"
+    is_ustar = len(head) >= 262 and head[257:262] == b"ustar"
 
     if zipfile.is_zipfile(archive_path):
         with zipfile.ZipFile(archive_path, "r") as zf:
@@ -133,7 +149,7 @@ def extract_dump_archive(archive_path: Path, dest_dir: Path) -> Path:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(member, "r") as src, open(target, "wb") as dst:
                     dst.write(src.read())
-    elif tarfile.is_tarfile(archive_path) or name_lower.endswith((".tar.gz", ".tgz", ".tar")):
+    elif is_gzip or is_ustar or tarfile.is_tarfile(archive_path) or name_lower.endswith((".tar.gz", ".tgz", ".tar")):
         with tarfile.open(archive_path, "r:*") as tf:
             for member in tf.getmembers():
                 if not member.isfile():

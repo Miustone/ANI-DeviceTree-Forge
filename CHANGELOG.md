@@ -1,6 +1,10 @@
 # Changelog — ANI-DeviceTree-Forge
 
 ## v1.4.0 — 2026-12-07
+- **First-Class `.tar.gz` / `.tgz` / `.tar` / Git LFS Dump Support in Cloud Workflows:**
+  - Enabled `lfs: true` on `actions/checkout@v4` in `generate-recovery.yml` and `generate-rom-tree.yml` so >100 MB dumps pushed via Git LFS are downloaded cleanly instead of failing on pointer files.
+  - Broadened auto-detection in `dumps/` to match `.tar.gz`, `.tgz`, `.tar`, and `.zip` (including renamed archives) and updated workflow dispatch prompts so `.tar.gz` dumps are documented first-class.
+  - Added magic-byte archive detection (`\x1f\x8b`, `ustar`, `PK`) plus clear Git LFS pointer and HTML-page diagnostics in `generator/common.py` for extensionless `dump_url` downloads.
 - **Multi-GPU Driver Dumping & Recovery Staging (Adreno, ARM Mali, Samsung Xclipse, PowerVR & Generic EGL/GLES):**
   - Updated `ani-dumper/scripts/dump_recovery.sh` (packaged into `ANI-DT-Forge.zip`) to detect and collect GPU drivers, firmware, and hardware metadata for **all GPU families** aligned with upstream AERA PRs ([`android_bootable_recovery#43`](https://github.com/AERA-Recovery/android_bootable_recovery/pull/43), [`android_bootable_recovery#44`](https://github.com/AERA-Recovery/android_bootable_recovery/pull/44), [`AERA-Plugins/browser#1`](https://github.com/AERA-Plugins/browser/pull/1)):
     - **Qualcomm Adreno:** `libEGL_adreno.so` / `libGLESv2_adreno.so` + SQE/GMU/ZAP firmware (`a6*.fw`, `a7*.fw`, `a8*.fw`, `gen7*.fw`, `gen8*.fw`, `gmu_*.bin`) + `msm_kgsl`/`kgsl` module hints.

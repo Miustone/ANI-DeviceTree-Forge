@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       dump_source:
-        description: 'Path to ROM metadata dump inside this fork (e.g. dumps/rom_dump_codename.zip)'
+        description: 'Path to ROM metadata dump inside this fork (e.g. dumps/rom_dump_codename.tar.gz or .zip; leave blank to auto-detect)'
         required: false
         default: ''
       dump_url:
-        description: 'OR direct download URL to rom_dump_<codename>.zip / .tar.gz'
+        description: 'OR direct download URL to rom_dump_<codename>.tar.gz / .tgz / .zip'
         required: false
         default: ''
       rom_flavor:
@@ -49,6 +49,8 @@ jobs:
 
       - name: Checkout fork
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Fetch ROM metadata dump archive
         id: fetch
@@ -68,9 +70,15 @@ jobs:
             fi
             echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
           else
-            FOUND="$(find dumps -maxdepth 1 -type f \( -name 'rom_dump_*.zip' -o -name 'rom_dump_*.tar.gz' \) | head -n1)"
+            FOUND="$(find dumps -maxdepth 1 -type f \( \
+              -name 'rom_dump_*.tar.gz' -o -name 'rom_dump_*.tgz' -o \
+              -name 'rom_dump_*.tar' -o -name 'rom_dump_*.zip' \) | sort | head -n1)"
             if [ -z "$FOUND" ]; then
-              echo "::error::Provide dump_source, dump_url, or commit dumps/rom_dump_<codename>.zip"
+              FOUND="$(find dumps -maxdepth 1 -type f \( \
+                -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' -o -name '*.zip' \) | sort | head -n1)"
+            fi
+            if [ -z "$FOUND" ]; then
+              echo "::error::Provide dump_source, dump_url, or commit dumps/rom_dump_<codename>.tar.gz (or .zip)"
               exit 1
             fi
             echo "[forge] Auto-detected ROM dump: $FOUND"

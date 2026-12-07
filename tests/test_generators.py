@@ -594,6 +594,34 @@ class TestForgeGenerators(unittest.TestCase):
             with self.assertRaises(ValueError):
                 extract_dump_archive(evil_zip, tmp_path / "out")
 
+    def test_extensionless_targz_and_lfs_html_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Simulate curl -o /tmp/forge-dump/input_dump downloading a .tar.gz
+            raw_tgz = tmp_path / "input_dump"
+            _create_synthetic_rom_tgz(raw_tgz)
+            extracted = extract_dump_archive(raw_tgz, tmp_path / "ext_tgz")
+            self.assertTrue((extracted / "manifest.json").is_file())
+
+            # Unfetched Git LFS pointer must raise a helpful ValueError
+            lfs_ptr = tmp_path / "lfs_dump.tar.gz"
+            lfs_ptr.write_text(
+                "version https://git-lfs.github.com/spec/v1\n"
+                "oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
+                "size 123456789\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                extract_dump_archive(lfs_ptr, tmp_path / "ext_lfs")
+            self.assertIn("Git LFS", str(ctx.exception))
+
+            # HTML error page from wrong dump_url must raise a helpful ValueError
+            html_file = tmp_path / "input_dump_html"
+            html_file.write_text("<!DOCTYPE html><html><body>Login</body></html>", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx2:
+                extract_dump_archive(html_file, tmp_path / "ext_html")
+            self.assertIn("HTML", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

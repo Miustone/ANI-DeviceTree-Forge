@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       dump_source:
-        description: 'Path to recovery dump inside this fork (e.g. dumps/recovery_dump_codename.zip)'
+        description: 'Path to recovery dump inside this fork (e.g. dumps/recovery_dump_codename.tar.gz or .zip; leave blank to auto-detect)'
         required: false
         default: ''
       dump_url:
-        description: 'OR direct download URL to recovery_dump_<codename>.zip / .tar.gz'
+        description: 'OR direct download URL to recovery_dump_<codename>.tar.gz / .tgz / .zip'
         required: false
         default: ''
       recovery_flavor:
@@ -86,6 +86,8 @@ jobs:
 
       - name: Checkout fork
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Fetch recovery dump archive
         id: fetch
@@ -105,10 +107,16 @@ jobs:
             fi
             echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
           else
-            # Auto-detect single dump inside dumps/
-            FOUND="$(find dumps -maxdepth 1 -type f \( -name 'recovery_dump_*.zip' -o -name 'recovery_dump_*.tar.gz' \) | head -n1)"
+            # Auto-detect dump inside dumps/ (supports .tar.gz, .tgz, .tar, and .zip)
+            FOUND="$(find dumps -maxdepth 1 -type f \( \
+              -name 'recovery_dump_*.tar.gz' -o -name 'recovery_dump_*.tgz' -o \
+              -name 'recovery_dump_*.tar' -o -name 'recovery_dump_*.zip' \) | sort | head -n1)"
             if [ -z "$FOUND" ]; then
-              echo "::error::Provide either dump_source, dump_url, or commit dumps/recovery_dump_<codename>.zip"
+              FOUND="$(find dumps -maxdepth 1 -type f \( \
+                -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' -o -name '*.zip' \) | sort | head -n1)"
+            fi
+            if [ -z "$FOUND" ]; then
+              echo "::error::Provide dump_source, dump_url, or commit dumps/recovery_dump_<codename>.tar.gz (or .zip)"
               exit 1
             fi
             echo "[forge] Auto-detected dump: $FOUND"
@@ -149,6 +157,7 @@ jobs:
           import sys, tarfile, zipfile
           from pathlib import Path
           src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+          magic = src.read_bytes()[:4] if src.is_file() else b""
           if zipfile.is_zipfile(src):
               with zipfile.ZipFile(src) as zf:
                   for m in zf.namelist():
@@ -156,7 +165,7 @@ jobs:
                           dst.write_bytes(zf.read(m))
                           print(f"[forge] Extracted stock vendor_boot.img ({dst.stat().st_size} bytes)")
                           break
-          elif tarfile.is_tarfile(src):
+          elif magic[:2] == b"\x1f\x8b" or tarfile.is_tarfile(src):
               with tarfile.open(src, "r:*") as tf:
                   for m in tf.getmembers():
                       if m.isfile() and m.name.endswith("images/vendor_boot.img"):
