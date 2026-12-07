@@ -1173,6 +1173,28 @@ int ioctl(int fd, int request, ...) {
 
     return ret;
 }
+
+/* Redirect /vendor/lib64/egl and /vendor/lib64/hw dlopen calls to RAM-staged /tmp/vend/lib64/...
+ * whenever staged in tmpfs so AeraGpu never races with PartitionManager temporarily
+ * over-mounting /vendor during boot and never pins a super-backed mount busy. */
+__attribute__((visibility("default")))
+void* dlopen(const char* filename, int flags) {
+    typedef void* (*real_dlopen_fn)(const char*, int);
+    static real_dlopen_fn real_dlopen = NULL;
+    if (!real_dlopen) {
+        real_dlopen = (real_dlopen_fn)dlsym(RTLD_NEXT, "dlopen");
+    }
+    if (filename != NULL &&
+        (strncmp(filename, "/vendor/lib64/egl/", 18) == 0 ||
+         strncmp(filename, "/vendor/lib64/hw/", 17) == 0)) {
+        char ram_path[256];
+        int n = snprintf(ram_path, sizeof(ram_path), "/tmp/vend%s", filename + 7);
+        if (n > 0 && (size_t)n < sizeof(ram_path) && access(ram_path, R_OK) == 0) {
+            return real_dlopen(ram_path, flags);
+        }
+    }
+    return real_dlopen(filename, flags);
+}
 """,
             encoding="utf-8",
         )
@@ -1427,7 +1449,7 @@ if [ -d "$VSRC/lib64" ]; then
         b="$(basename "$f")"
         cp -f "$f" "$VRAM/lib64/egl/$b" 2>/dev/null || true
     done
-    for f in "$VSRC"/lib64/hw/*mapper*.so "$VSRC"/lib64/hw/*gralloc*.so; do
+    for f in "$VSRC"/lib64/hw/*mapper*.so "$VSRC"/lib64/hw/*gralloc*.so "$VSRC"/lib64/hw/*allocator*.so; do
         [ -f "$f" ] || continue
         b="$(basename "$f")"
         cp -f "$f" "$VRAM/lib64/hw/$b" 2>/dev/null || true
@@ -1472,29 +1494,34 @@ if [ -d "$VRAM/lib64" ]; then
         b="$(basename "$f")"
         [ -e "/vendor/lib64/egl/$b" ] || ln -sf "$f" "/vendor/lib64/egl/$b"
     done
-    # Multi-GPU AeraGpu compatibility: native drivers are exposed above for multi-vendor GpuRenderer
-    # (Adreno, Mali monolithic/split, Samsung Xclipse, PowerVR Rogue, generic EGL/GLES). Also keep
-    # Adreno fallback symlinks for unpatched AERA builds that only probe libEGL_adreno.so/libGLESv2_adreno.so.
-    if [ ! -e /vendor/lib64/egl/libEGL_adreno.so ]; then
+    # Multi-GPU AeraGpu compatibility: expose native drivers in both $VRAM/lib64/egl and /vendor/lib64/egl,
+    # and add Adreno fallback symlinks in BOTH places so libaera_a17_compat's /tmp/vend dlopen redirect
+    # stays immune to PartitionManager temporarily over-mounting /vendor during boot.
+    if [ ! -e "$VRAM/lib64/egl/libEGL_adreno.so" ]; then
         if [ -f "$VRAM/lib64/egl/libGLES_mali.so" ]; then
-            ln -sf "$VRAM/lib64/egl/libGLES_mali.so" /vendor/lib64/egl/libEGL_adreno.so
-            [ -e /vendor/lib64/egl/libGLESv2_adreno.so ] || ln -sf "$VRAM/lib64/egl/libGLES_mali.so" /vendor/lib64/egl/libGLESv2_adreno.so
+            ln -sf "$VRAM/lib64/egl/libGLES_mali.so" "$VRAM/lib64/egl/libEGL_adreno.so"
+            [ -e "$VRAM/lib64/egl/libGLESv2_adreno.so" ] || ln -sf "$VRAM/lib64/egl/libGLES_mali.so" "$VRAM/lib64/egl/libGLESv2_adreno.so"
         elif [ -f "$VRAM/lib64/egl/libEGL_mali.so" ] && [ -f "$VRAM/lib64/egl/libGLESv2_mali.so" ]; then
-            ln -sf "$VRAM/lib64/egl/libEGL_mali.so" /vendor/lib64/egl/libEGL_adreno.so
-            [ -e /vendor/lib64/egl/libGLESv2_adreno.so ] || ln -sf "$VRAM/lib64/egl/libGLESv2_mali.so" /vendor/lib64/egl/libGLESv2_adreno.so
+            ln -sf "$VRAM/lib64/egl/libEGL_mali.so" "$VRAM/lib64/egl/libEGL_adreno.so"
+            [ -e "$VRAM/lib64/egl/libGLESv2_adreno.so" ] || ln -sf "$VRAM/lib64/egl/libGLESv2_mali.so" "$VRAM/lib64/egl/libGLESv2_adreno.so"
         elif [ -f "$VRAM/lib64/egl/libEGL_samsung.so" ] && [ -f "$VRAM/lib64/egl/libGLESv2_samsung.so" ]; then
-            ln -sf "$VRAM/lib64/egl/libEGL_samsung.so" /vendor/lib64/egl/libEGL_adreno.so
-            [ -e /vendor/lib64/egl/libGLESv2_adreno.so ] || ln -sf "$VRAM/lib64/egl/libGLESv2_samsung.so" /vendor/lib64/egl/libGLESv2_adreno.so
+            ln -sf "$VRAM/lib64/egl/libEGL_samsung.so" "$VRAM/lib64/egl/libEGL_adreno.so"
+            [ -e "$VRAM/lib64/egl/libGLESv2_adreno.so" ] || ln -sf "$VRAM/lib64/egl/libGLESv2_samsung.so" "$VRAM/lib64/egl/libGLESv2_adreno.so"
         elif [ -f "$VRAM/lib64/egl/libEGL_POWERVR_ROGUE.so" ] && [ -f "$VRAM/lib64/egl/libGLESv2_POWERVR_ROGUE.so" ]; then
-            ln -sf "$VRAM/lib64/egl/libEGL_POWERVR_ROGUE.so" /vendor/lib64/egl/libEGL_adreno.so
-            [ -e /vendor/lib64/egl/libGLESv2_adreno.so ] || ln -sf "$VRAM/lib64/egl/libGLESv2_POWERVR_ROGUE.so" /vendor/lib64/egl/libGLESv2_adreno.so
+            ln -sf "$VRAM/lib64/egl/libEGL_POWERVR_ROGUE.so" "$VRAM/lib64/egl/libEGL_adreno.so"
+            [ -e "$VRAM/lib64/egl/libGLESv2_adreno.so" ] || ln -sf "$VRAM/lib64/egl/libGLESv2_POWERVR_ROGUE.so" "$VRAM/lib64/egl/libGLESv2_adreno.so"
         elif [ -f "$VRAM/lib64/egl/libEGL.so" ] && [ -f "$VRAM/lib64/egl/libGLESv2.so" ]; then
-            ln -sf "$VRAM/lib64/egl/libEGL.so" /vendor/lib64/egl/libEGL_adreno.so
-            [ -e /vendor/lib64/egl/libGLESv2_adreno.so ] || ln -sf "$VRAM/lib64/egl/libGLESv2.so" /vendor/lib64/egl/libGLESv2_adreno.so
+            ln -sf "$VRAM/lib64/egl/libEGL.so" "$VRAM/lib64/egl/libEGL_adreno.so"
+            [ -e "$VRAM/lib64/egl/libGLESv2_adreno.so" ] || ln -sf "$VRAM/lib64/egl/libGLESv2.so" "$VRAM/lib64/egl/libGLESv2_adreno.so"
         fi
     fi
+    for f in "$VRAM"/lib64/egl/*.so; do
+        [ -e "$f" ] || continue
+        b="$(basename "$f")"
+        [ -e "/vendor/lib64/egl/$b" ] || ln -sf "$f" "/vendor/lib64/egl/$b"
+    done
     [ -f /system/lib64/libnativewindow.so ] && ln -sf /system/lib64/libnativewindow.so /vendor/lib64/libnativewindow.so
-    for f in "$VRAM"/lib64/hw/*mapper*.so "$VRAM"/lib64/hw/*gralloc*.so; do
+    for f in "$VRAM"/lib64/hw/*mapper*.so "$VRAM"/lib64/hw/*gralloc*.so "$VRAM"/lib64/hw/*allocator*.so; do
         [ -f "$f" ] || continue
         b="$(basename "$f")"
         [ -e "/vendor/lib64/hw/$b" ] || ln -sf "$f" "/vendor/lib64/hw/$b"
