@@ -96,9 +96,21 @@ AERA_INCLUDE_ZSTD := true
 AERA_NO_SCREEN_BLANK := true
 AERA_USE_DMCTL := true
 AERA_SKIP_ADDITIONAL_FSTAB := true
-# Prevent anti-rollback mismatch on Android 16/17 vendor partitions
+# Prevent anti-rollback mismatch on Android 16/17 vendor partitions (OnePlus 15 AERA parity)
+PLATFORM_VERSION := 99.87.36
+PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
 PLATFORM_SECURITY_PATCH := 2099-12-31
-VENDOR_SECURITY_PATCH := 2099-12-31
+VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
+BOOT_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
+# Stability & clean runtime parity with official OnePlus 15 (infiniti) AERA port
+AERA_EXCLUDE_APEX := true
+AERA_USE_SERIALNO_PROPERTY_FOR_DEVICE_ID := true
+AERA_USE_TOOLBOX := true
+AERA_INPUT_BLACKLIST := "hbtp_vm"
+RECOVERY_SDCARD_ON_DATA := true
+AERA_ENABLE_FS_COMPRESSION := true
+AERA_COPY_RUNTIME_TO_RAM := 1
+AERA_NO_RELOAD_AFTER_DECRYPTION := 1
 # FBE /data Decryption (opt-in via --enable-fbe)
 BOARD_USES_METADATA_PARTITION := true
 AERA_INCLUDE_CRYPTO := true
